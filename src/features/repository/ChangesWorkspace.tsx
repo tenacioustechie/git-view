@@ -18,8 +18,9 @@ function statusLabel(file: ChangedFile, group: Group) {
   return [code, ({ A: 'Added', D: 'Deleted', R: 'Renamed', C: 'Copied', T: 'Type changed', M: 'Modified' } as Record<string, string>)[code] ?? 'Changed'];
 }
 
-export function ChangesWorkspace({ changes, selection, disabled, blockedReason, onSelect, onAction, composer, diff, sidebarWidth = DEFAULT_VIEW.changesWidth, onResize }: {
+export function ChangesWorkspace({ changes, failed = false, selection, disabled, blockedReason, onSelect, onAction, composer, diff, sidebarWidth = DEFAULT_VIEW.changesWidth, onResize }: {
   changes: Changes | null; selection: DiffRequest | null; disabled: boolean; blockedReason: string | null;
+  failed?: boolean;
   onSelect: (file: ChangedFile, context: 'staged' | 'unstaged') => void;
   onAction: (action: RepositoryAction) => void; composer: ReactNode; diff: ReactNode;
   sidebarWidth?: number; onResize?: (width: number) => void;
@@ -63,7 +64,7 @@ export function ChangesWorkspace({ changes, selection, disabled, blockedReason, 
         const next = event.key === 'Home' ? 0 : event.key === 'End' ? rows.length - 1 : Math.max(0, Math.min(rows.length - 1, current + (event.key === 'ArrowDown' ? 1 : -1)));
         rows[next].focus(); rows[next].click();
       }}>
-        {!changes ? <p className="empty">Loading changes…</p> : <>
+        {!changes ? <p className="empty">{failed ? 'Working changes unavailable.' : 'Loading changes…'}</p> : <>
           {groups.map(group => {
             const all = changes.files.filter(file => belongs(file, group));
             const files = all.filter(matches);

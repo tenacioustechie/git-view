@@ -210,6 +210,12 @@ interface AppError {
 }
 
 type JobState = 'queued' | 'running' | 'succeeded' | 'stopped' | 'failed' | 'skipped' | 'canceled';
+interface GitCommandStep {
+  arguments: string[]; // display arguments, excluding the executable
+  state: 'succeeded' | 'failed' | 'spawnFailed' | 'outcomeUncertain';
+  elapsedMs: number;
+  exitCode: number | null;
+}
 interface OperationResult {
   operationId: string;
   batchId: string | null;
@@ -227,14 +233,23 @@ interface OperationResult {
   error: AppError | null;
   outputTruncated: boolean;
   outcomeUncertain: boolean;
+  commandSteps?: GitCommandStep[];
 }
 ```
 
 Errors such as missing Git, inaccessible repository, stale precondition, authentication failure, lock conflict, invalid project, and unsupported operation get stable codes. Do not infer every failure type from localized stderr. Use exit status plus state inspection; keep a generic Git failure when classification is uncertain.
 
+Command steps are sanitized at capture and stored on terminal operation results.
+They cover execution of local branch switch, fetch and fast-forward pull, in
+process-attempt order. A placeholder can replace any sensitive argument.
+
 `RepositoryStatus` is summary data; file lists are separate queries so group polling does not repeatedly send every filename over IPC. A `memberId` identifies an entry within the loaded project revision, including missing entries. It is distinct from a canonical runtime repository ID. Key group rows by member ID. Alias rows may share a repository ID and operation result. Historical files use `changeKind`; working files retain separate index/worktree statuses rather than compressing both into one value.
 
 ## Query commands
+
+`get_working_tree(repositoryId)` returns `{ status, changes }` with one shared
+snapshot ID for the status and changed-file list. The independent status and
+changes queries remain available.
 
 B2 adds nullable `Project.statusScan`: `{ scanId, state, pendingMemberIds, error }`,
 where state is `running`, `complete`, `canceled` or `failed`. Progressive open

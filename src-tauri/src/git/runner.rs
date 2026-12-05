@@ -1,5 +1,10 @@
-use crate::contracts::{AppError, AppResult};
-use std::{ffi::OsString, path::Path, process::Stdio, time::Duration};
+use crate::contracts::{AppError, AppResult, GitCommandStep, GitCommandStepState};
+use std::{
+    ffi::OsString,
+    path::Path,
+    process::Stdio,
+    time::{Duration, Instant},
+};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::Command,
@@ -7,6 +12,72 @@ use tokio::{
 
 pub const DIAGNOSTIC_LIMIT: usize = 512 * 1024;
 pub const STRUCTURED_LIMIT: usize = 16 * 1024 * 1024;
+const GLOBAL_ARGUMENTS: [&str; 5] = [
+    "--no-pager",
+    "-c",
+    "color.ui=false",
+    "-c",
+    "core.quotepath=false",
+];
+
+pub(crate) enum RecordedCommand {
+    SwitchBranch,
+    Fetch,
+    FastForwardPull,
+}
+
+impl RecordedCommand {
+    fn display_arguments(self, args: &[OsString]) -> Vec<String> {
+        let mut arguments = GLOBAL_ARGUMENTS
+            .into_iter()
+            .map(String::from)
+            .collect::<Vec<_>>();
+        let mut command_arguments = args.iter();
+        for arg in command_arguments.by_ref() {
+            let safe = match arg.to_str() {
+                Some("--") => {
+                    arguments.push("--".into());
+                    break;
+                }
+                Some(
+                    arg @ ("-c"
+                    | "pull.rebase=false"
+                    | "rebase.autoStash=false"
+                    | "merge.autoStash=false"
+                    | "switch"
+                    | "fetch"
+                    | "pull"
+                    | "--no-guess"
+                    | "--no-recurse-submodules"
+                    | "--no-overwrite-ignore"
+                    | "--no-prune"
+                    | "--ff-only"
+                    | "--no-rebase"
+                    | "--no-autostash"),
+                ) => arg,
+                Some(arg) if arg.starts_with("branch.") && arg.ends_with(".mergeOptions=") => {
+                    "branch.<current branch>.mergeOptions="
+                }
+                _ => "<hidden option>",
+            };
+            arguments.push(safe.into());
+        }
+        let labels: &[&str] = match self {
+            Self::SwitchBranch => &["<local branch>"],
+            Self::Fetch => &["<remote>"],
+            Self::FastForwardPull => &["<remote>", "<upstream branch ref>"],
+        };
+        arguments.extend(command_arguments.enumerate().map(|(index, _)| {
+            labels
+                .get(index)
+                .copied()
+                .unwrap_or("<hidden argument>")
+                .into()
+        }));
+        arguments
+    }
+}
+
 pub struct Output {
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
@@ -69,13 +140,7 @@ impl Runner {
         let mut command = Command::new(&self.executable);
         command
             .current_dir(cwd)
-            .args([
-                "--no-pager",
-                "-c",
-                "color.ui=false",
-                "-c",
-                "core.quotepath=false",
-            ])
+            .args(GLOBAL_ARGUMENTS)
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -151,6 +216,32 @@ impl Runner {
         // Every engine operation awaits the runner. Store its subprocess/IO state
         // once on the heap instead of embedding it into each caller's future.
         Box::pin(self.run_inner(cwd, args, input, mutation, limit))
+    }
+    pub async fn run_recorded(
+        &self,
+        cwd: &Path,
+        args: &[OsString],
+        command: RecordedCommand,
+        command_steps: &mut Vec<GitCommandStep>,
+    ) -> AppResult<Output> {
+        let start = Instant::now();
+        let result = self.run(cwd, args, None, true, DIAGNOSTIC_LIMIT).await;
+        let (state, exit_code) = match &result {
+            Ok(output) if output.code == 0 => (GitCommandStepState::Succeeded, Some(0)),
+            Ok(output) => (GitCommandStepState::Failed, Some(output.code)),
+            Err(error) if error.code == "repository_unavailable" => return result,
+            Err(error) if error.code == "outcome_uncertain" => {
+                (GitCommandStepState::OutcomeUncertain, None)
+            }
+            Err(_) => (GitCommandStepState::SpawnFailed, None),
+        };
+        command_steps.push(GitCommandStep {
+            arguments: command.display_arguments(args),
+            state,
+            elapsed_ms: start.elapsed().as_millis().min(u64::MAX.into()) as u64,
+            exit_code,
+        });
+        result
     }
     async fn run_inner(
         &self,
@@ -323,6 +414,94 @@ mod tests {
             redact("failed https://user:secret@example.invalid/repo and ssh://user@example/repo"),
             "failed [remote URL] and [remote URL]"
         );
+    }
+    #[test]
+    fn recorded_arguments_hide_user_controlled_operands_and_configuration() {
+        let arguments = RecordedCommand::FastForwardPull.display_arguments(&args(&[
+            "-c",
+            "http.extraHeader=Authorization: Bearer secret",
+            "-c",
+            "branch.café$(secret).mergeOptions=",
+            "pull",
+            "--ff-only",
+            "--",
+            "https://user:secret@example.invalid/repo",
+            "refs/heads/'secret';shell",
+        ]));
+        assert_eq!(
+            &arguments[GLOBAL_ARGUMENTS.len()..],
+            &[
+                "-c",
+                "<hidden option>",
+                "-c",
+                "branch.<current branch>.mergeOptions=",
+                "pull",
+                "--ff-only",
+                "--",
+                "<remote>",
+                "<upstream branch ref>",
+            ]
+        );
+    }
+    #[tokio::test]
+    async fn command_steps_distinguish_exit_failure_spawn_failure_and_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = Runner {
+            isolated: true,
+            mutation_timeout: Duration::from_secs(5),
+            ..Runner::default()
+        };
+        let mut steps = Vec::new();
+        let output = runner
+            .run_recorded(
+                dir.path(),
+                &args(&["fetch", "--", "secret"]),
+                RecordedCommand::Fetch,
+                &mut steps,
+            )
+            .await
+            .unwrap();
+        assert_ne!(output.code, 0);
+        assert_eq!(steps[0].state, GitCommandStepState::Failed);
+        assert_eq!(steps[0].exit_code, Some(output.code));
+
+        let missing = Runner {
+            executable: dir.path().join("missing-git").into_os_string(),
+            ..runner.clone()
+        };
+        let error = missing
+            .run_recorded(
+                dir.path(),
+                &args(&["fetch", "--", "secret"]),
+                RecordedCommand::Fetch,
+                &mut steps,
+            )
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.code, "git_unavailable");
+        assert_eq!(steps[1].state, GitCommandStepState::SpawnFailed);
+        assert_eq!(steps[1].exit_code, None);
+
+        let timed = Runner {
+            mutation_timeout: Duration::from_millis(100),
+            ..runner
+        };
+        let error = timed
+            .run_recorded(
+                dir.path(),
+                &args(&["-c", "alias.wait=!sleep 2", "wait"]),
+                RecordedCommand::Fetch,
+                &mut steps,
+            )
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.code, "outcome_uncertain");
+        assert_eq!(steps[2].state, GitCommandStepState::OutcomeUncertain);
+        assert_eq!(steps[2].exit_code, None);
+        assert!(steps[2].elapsed_ms >= 100);
+        assert!(!serde_json::to_string(&steps).unwrap().contains("secret"));
     }
     #[tokio::test]
     async fn timeouts_are_bounded_and_mutations_are_uncertain() {

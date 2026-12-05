@@ -183,6 +183,12 @@ pub struct Changes {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct WorkingTree {
+    pub status: RepositoryStatus,
+    pub changes: Changes,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RefDecoration {
     pub full_name: String,
     pub label: String,
@@ -662,6 +668,22 @@ pub enum JobState {
     Skipped,
     Canceled,
 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GitCommandStepState {
+    Succeeded,
+    Failed,
+    SpawnFailed,
+    OutcomeUncertain,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitCommandStep {
+    pub arguments: Vec<String>,
+    pub state: GitCommandStepState,
+    pub elapsed_ms: u64,
+    pub exit_code: Option<i32>,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OperationResult {
@@ -684,6 +706,8 @@ pub struct OperationResult {
     pub error: Option<AppError>,
     pub output_truncated: bool,
     pub outcome_uncertain: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub command_steps: Vec<GitCommandStep>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

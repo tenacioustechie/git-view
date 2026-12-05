@@ -110,6 +110,14 @@ pub async fn get_changes(state: State<'_, AppState>, repository_id: String) -> A
     state.engine.get_changes(&repository_id).await
 }
 #[tauri::command]
+pub async fn get_working_tree(
+    state: State<'_, AppState>,
+    repository_id: String,
+) -> AppResult<WorkingTree> {
+    let (status, changes) = state.engine.get_working_tree(&repository_id).await?;
+    Ok(WorkingTree { status, changes })
+}
+#[tauri::command]
 pub async fn list_refs(
     state: State<'_, AppState>,
     repository_id: String,

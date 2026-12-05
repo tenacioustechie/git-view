@@ -1,5 +1,9 @@
 use git_view::{contracts::*, git::GitEngine};
-use std::{path::Path, process::Command};
+use std::{
+    path::Path,
+    process::Command,
+    sync::{atomic::AtomicBool, Arc},
+};
 use tempfile::TempDir;
 fn fixture_command(path: &Path) -> Command {
     let mut command = Command::new("git");
@@ -80,7 +84,14 @@ async fn status_identity_and_literal_staging() {
     for name in ["space name", "unicodé", "-dash", "[abc]", "a"] {
         write(dir.path(), name, "first\n");
     }
-    let changes = engine.get_changes(&opened.repository_id).await.unwrap();
+    let initial = engine.get_changes(&opened.repository_id).await.unwrap();
+    let (status, changes) = engine
+        .get_working_tree(&opened.repository_id)
+        .await
+        .unwrap();
+    assert_eq!(status.snapshot_id, changes.snapshot_id);
+    assert_eq!(initial.snapshot_id, changes.snapshot_id);
+    assert_eq!(status.counts.untracked, 5);
     assert_eq!(changes.files.len(), 5);
     let selected = changes
         .files
@@ -122,7 +133,15 @@ async fn status_identity_and_literal_staging() {
         )
         .await
         .unwrap();
-    engine.execute(&plan).await.unwrap();
+    let mut command_steps = Vec::new();
+    engine
+        .execute_cancelable_recorded(&plan, Arc::default(), &mut command_steps)
+        .await
+        .unwrap();
+    assert!(
+        command_steps.is_empty(),
+        "unstage is outside the recording scope"
+    );
     assert!(git(dir.path(), &["ls-files"]).is_empty());
     assert!(dir.path().join("[abc]").exists());
     commit(dir.path(), "root");
@@ -200,7 +219,32 @@ async fn pull_policy_dirty_and_stale() {
     write(source.path(), "a", "two");
     commit(source.path(), "two");
     git(source.path(), &["push"]);
-    engine.execute(&plan).await.unwrap();
+    let mut command_steps = Vec::new();
+    engine
+        .execute_cancelable_recorded(&plan, Arc::default(), &mut command_steps)
+        .await
+        .unwrap();
+    let [step] = command_steps.as_slice() else {
+        panic!("expected one pull command step");
+    };
+    assert_eq!(step.state, GitCommandStepState::Succeeded);
+    assert_eq!(step.exit_code, Some(0));
+    assert_eq!(
+        &step.arguments[10..],
+        &[
+            "rebase.autoStash=false",
+            "-c",
+            "merge.autoStash=false",
+            "pull",
+            "--ff-only",
+            "--no-rebase",
+            "--no-autostash",
+            "--no-recurse-submodules",
+            "--",
+            "<remote>",
+            "<upstream branch ref>",
+        ]
+    );
     assert_eq!(
         git(clone.path(), &["rev-parse", "HEAD"]),
         git(source.path(), &["rev-parse", "HEAD"])
@@ -216,10 +260,17 @@ async fn pull_policy_dirty_and_stale() {
         .await
         .unwrap();
     write(clone.path(), "dirty", "mine");
+    command_steps.clear();
     assert_eq!(
-        engine.execute(&plan).await.err().unwrap().code,
+        engine
+            .execute_cancelable_recorded(&plan, Arc::default(), &mut command_steps)
+            .await
+            .err()
+            .unwrap()
+            .code,
         "precondition_changed"
     );
+    assert!(command_steps.is_empty());
     let status = engine.get_status(&opened.repository_id).await.unwrap();
     assert_eq!(
         engine
@@ -238,6 +289,98 @@ async fn pull_policy_dirty_and_stale() {
     assert_eq!(
         std::fs::read_to_string(clone.path().join("dirty")).unwrap(),
         "mine"
+    );
+}
+#[tokio::test]
+async fn fetch_and_switch_record_only_attempted_commands_with_redacted_operands() {
+    let dir = repo();
+    write(dir.path(), "a", "one");
+    commit(dir.path(), "one");
+    let target = "café;topic";
+    git(dir.path(), &["branch", target]);
+
+    let bare = tempfile::tempdir().unwrap();
+    git(bare.path(), &["init", "--bare"]);
+    git(
+        dir.path(),
+        &[
+            "remote",
+            "add",
+            "fixture-remote",
+            bare.path().to_str().unwrap(),
+        ],
+    );
+    git(dir.path(), &["push", "fixture-remote", "main"]);
+
+    let engine = GitEngine::isolated();
+    let id = engine
+        .open_repository(dir.path())
+        .await
+        .unwrap()
+        .repository_id;
+    let remote = engine.list_remotes(&id).await.unwrap().pop().unwrap();
+    let fetch = engine
+        .prepare_action(
+            &id,
+            RepositoryAction::Fetch {
+                remote_id: remote.id,
+            },
+        )
+        .await
+        .unwrap();
+    let status = engine.get_status(&id).await.unwrap();
+    let switch = engine
+        .prepare_action(
+            &id,
+            RepositoryAction::SwitchBranch {
+                status_snapshot_id: status.snapshot_id,
+                local_ref: format!("refs/heads/{target}"),
+            },
+        )
+        .await
+        .unwrap();
+
+    let mut steps = Vec::new();
+    let error = engine
+        .execute_cancelable_recorded(&fetch, Arc::new(AtomicBool::new(true)), &mut steps)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, "canceled");
+    assert!(steps.is_empty());
+    engine
+        .execute_cancelable_recorded(&switch, Arc::default(), &mut steps)
+        .await
+        .unwrap();
+    assert_eq!(git(dir.path(), &["branch", "--show-current"]), target);
+    engine
+        .execute_cancelable_recorded(&fetch, Arc::default(), &mut steps)
+        .await
+        .unwrap();
+    assert_eq!(steps.len(), 2);
+    assert!(steps
+        .iter()
+        .all(|step| step.state == GitCommandStepState::Succeeded && step.exit_code == Some(0)));
+    assert_eq!(
+        &steps[0].arguments[5..],
+        &[
+            "switch",
+            "--no-guess",
+            "--no-recurse-submodules",
+            "--no-overwrite-ignore",
+            "--",
+            "<local branch>",
+        ]
+    );
+    assert_eq!(
+        &steps[1].arguments[5..],
+        &[
+            "fetch",
+            "--no-prune",
+            "--no-recurse-submodules",
+            "--",
+            "<remote>"
+        ]
     );
 }
 #[cfg(unix)]

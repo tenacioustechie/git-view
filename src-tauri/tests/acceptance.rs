@@ -667,6 +667,21 @@ async fn group_switch_reviews_mixed_members_and_shares_alias_execution() {
     assert!(ops
         .iter()
         .all(|o| o.action == "switchBranch" && o.target_branch.as_deref() == Some("team/topic")));
+    let [step] = ops[0].command_steps.as_slice() else {
+        panic!("Expected one Git command for the executed switch");
+    };
+    assert_eq!(step.state, GitCommandStepState::Succeeded);
+    assert_eq!(step.exit_code, Some(0));
+    assert!(step.arguments.ends_with(&[
+        "switch".into(),
+        "--no-guess".into(),
+        "--no-recurse-submodules".into(),
+        "--no-overwrite-ignore".into(),
+        "--".into(),
+        "<local branch>".into(),
+    ]));
+    assert!(!step.arguments.iter().any(|arg| arg.contains("team/topic")));
+    assert!(ops[1..].iter().all(|op| op.command_steps.is_empty()));
     assert!(ops[8].reason.as_ref().unwrap().contains("Same repository"));
     assert_eq!(
         git(&root.join("clean"), &["branch", "--show-current"]),

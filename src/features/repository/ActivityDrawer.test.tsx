@@ -51,6 +51,24 @@ it('renders bounded error diagnostics as text with exit, timestamp and truncatio
   expect(within(item).getByText('batch-1')).toBeTruthy();
 });
 
+it('shows recorded Git commands in execution order with outcomes and explanations', () => {
+  render(<ActivityDrawer operations={[{ ...operation('fetch-and-merge'), action: 'pull', commandSteps: [
+    { arguments: ['fetch', '<remote>'], state: 'succeeded', elapsedMs: 12, exitCode: 0 },
+    { arguments: ['pull', '--ff-only', '<remote>'], state: 'spawnFailed', elapsedMs: 3, exitCode: null },
+  ] }]} />);
+  open();
+  const details = screen.getByText('Git commands').closest('details')!;
+  expect(details.open).toBe(false);
+  fireEvent.click(screen.getByText('Git commands'));
+  const steps = within(details).getAllByRole('listitem');
+  expect(steps[0].textContent).toContain('git fetch <remote>');
+  expect(steps[0].textContent).toContain('Downloads refs');
+  expect(steps[0].textContent).toContain('Succeeded · 12 ms · Exit code 0');
+  expect(steps[1].textContent).toContain('git pull --ff-only <remote>');
+  expect(steps[1].textContent).toContain('Could not start Git · 3 ms');
+  expect(steps[1].textContent).not.toContain('Exit code');
+});
+
 it('bounds each filtered history to 30 while retaining older active operations', () => {
   const operations = [operation('old-running', 'running'), ...Array.from({ length: 40 }, (_, index) => operation(`op-${index}`, index === 0 ? 'failed' : 'succeeded'))];
   render(<ActivityDrawer operations={operations} />); open();

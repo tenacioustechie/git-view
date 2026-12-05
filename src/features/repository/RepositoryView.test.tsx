@@ -4,24 +4,27 @@ import { api } from '../../api/client';
 import { fixtures } from '../../test/fixtures';
 import { RepositoryView } from './RepositoryView';
 import { DEFAULT_VIEW, VIEW_STORAGE_KEY } from './useViewPreferences';
-import type { ChangedFile, RepositoryOpen } from '../../api/types';
+import type { ChangedFile, HistoryPage, RepositoryOpen, WorkingTree } from '../../api/types';
 
 vi.mock('../../api/client', () => ({
   errorMessage: (error: unknown) => error instanceof Error ? error.message : String(error),
-  api: Object.fromEntries(['getStatus', 'getChanges', 'listRefs', 'listRemotes', 'getHistory', 'getCommit', 'getDiff', 'getOperations', 'planAction', 'runAction', 'listRewrites'].map(name => [name, vi.fn()])),
+  api: Object.fromEntries(['getWorkingTree', 'listRefs', 'listRemotes', 'getHistory', 'getCommit', 'getDiff', 'getOperations', 'planAction', 'runAction', 'listRewrites'].map(name => [name, vi.fn()])),
 }));
 const file: ChangedFile = { fileId: 'opaque-file', displayPath: 'file with spaces.txt', oldDisplayPath: null, changeKind: 'modified', indexStatus: 'M', worktreeStatus: 'M', untracked: false, conflicted: false, submodule: false };
 let repository: RepositoryOpen;
 let sequence = 0;
+let mockStatus: Awaited<ReturnType<typeof api.getWorkingTree>>['status'];
+let mockChanges: Awaited<ReturnType<typeof api.getWorkingTree>>['changes'];
 beforeEach(() => {
   localStorage.clear();
   vi.resetAllMocks();
+  vi.mocked(api.getWorkingTree).mockImplementation(async () => ({ status: mockStatus, changes: mockChanges }));
   vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(600);
   vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(600);
   const id = `test-repository-${sequence++}`;
   repository = { repositoryId: id, displayPath: '/disposable/repo', status: { ...fixtures.mixed, repositoryId: id } };
-  vi.mocked(api.getStatus).mockResolvedValue(repository.status);
-  vi.mocked(api.getChanges).mockResolvedValue({ snapshotId: 'changes-snapshot', files: [file] });
+  mockStatus = repository.status;
+  mockChanges = { snapshotId: 'changes-snapshot', files: [file] };
   vi.mocked(api.listRefs).mockResolvedValue([]);
   vi.mocked(api.listRemotes).mockResolvedValue([{ id: 'remote-token', name: 'origin', defaultFetch: true, defaultPush: true, destinationRef: 'refs/heads/main' }]);
   vi.mocked(api.getHistory).mockResolvedValue(fixtures.history);
@@ -45,6 +48,55 @@ function mockCompactWindow(initial = true) {
 }
 
 describe('repository workflows (mocked IPC)', () => {
+  it('publishes working files and accepts fresh staging input while history is pending', async () => {
+    let finishHistory!: (history: HistoryPage) => void;
+    vi.mocked(api.getHistory).mockImplementationOnce(() => new Promise(resolve => { finishHistory = resolve; }));
+    render(<RepositoryView repository={repository} />);
+    const stage = await screen.findByRole('button', { name: 'Stage' });
+    expect((stage as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByRole('status', { name: 'Repository refresh' }).textContent).toContain('Refreshing repository');
+    fireEvent(window, new Event('focus'));
+    fireEvent(window, new Event('focus'));
+    expect(api.getWorkingTree).toHaveBeenCalledTimes(1);
+    expect(api.getHistory).toHaveBeenCalledTimes(1);
+    await act(async () => finishHistory(fixtures.history));
+    expect(screen.getByRole('status', { name: 'Repository refresh' }).textContent).toBe('Repository refreshed.');
+  });
+
+  it('keeps the prior working diff during refresh and blocks stale actions until the new read succeeds', async () => {
+    render(<RepositoryView repository={repository} />);
+    const working = screen.getByRole('region', { name: 'Working changes' });
+    fireEvent.click((await within(working).findAllByRole('button', { name: file.displayPath }))[0]);
+    const preview = within(working).getByLabelText('Change preview');
+    await within(preview).findByText(/\+change/);
+    let finishWorking!: (result: WorkingTree) => void;
+    vi.mocked(api.getWorkingTree).mockImplementationOnce(() => new Promise(resolve => { finishWorking = resolve; }));
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(within(preview).getByText(/\+change/)).toBeTruthy();
+    expect((within(working).getByRole('button', { name: 'Stage' }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => finishWorking({ status: { ...mockStatus, snapshotId: 'fresh' }, changes: { snapshotId: 'fresh', files: [{ ...file, fileId: 'fresh-file' }] } }));
+    expect((within(working).getByRole('button', { name: 'Stage' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(api.getDiff).toHaveBeenLastCalledWith(expect.objectContaining({ snapshotId: 'fresh', fileId: 'fresh-file' }));
+  });
+
+  it('retains history after an isolated read failure and retries only history', async () => {
+    render(<RepositoryView repository={repository} />);
+    fireEvent.click(screen.getByRole('button', { name: 'History' }));
+    await screen.findByRole('button', { name: /Merge feature/ });
+    vi.mocked(api.getHistory).mockRejectedValueOnce(new Error('History unavailable'));
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    const retry = await screen.findByRole('button', { name: 'Retry history' });
+    expect(screen.getByRole('alert').textContent).toContain('History unavailable');
+    expect(screen.getByRole('button', { name: /Merge feature/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Load older commits' })).toBeNull();
+    fireEvent.click(retry);
+    await waitFor(() => expect(api.getHistory).toHaveBeenCalledTimes(3));
+    expect(api.getWorkingTree).toHaveBeenCalledTimes(2);
+    expect(api.listRefs).toHaveBeenCalledTimes(2);
+    expect(api.listRemotes).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('moves focus from the removed branch divider to the compact scope button', async () => {
     const resize = mockCompactWindow(false);
     render(<RepositoryView repository={repository} />);
@@ -227,11 +279,11 @@ describe('repository workflows (mocked IPC)', () => {
     expect(screen.queryByLabelText('File diff')).toBeNull();
   });
   it('stages only filtered files using the current snapshot and opaque IDs', async () => {
-    vi.mocked(api.getChanges).mockResolvedValue({ snapshotId: 'filtered-snapshot', files: [
+    mockChanges = { snapshotId: 'filtered-snapshot', files: [
       { ...file, fileId: 'a', displayPath: 'src/a.ts', indexStatus: '.' },
       { ...file, fileId: 'b', displayPath: 'src/b.ts', indexStatus: '.' },
       { ...file, fileId: 'c', displayPath: 'docs/readme.md', indexStatus: '.' },
-    ] });
+    ] };
     render(<RepositoryView repository={repository} />);
     await screen.findByRole('button', { name: 'Stage all (3)' });
     fireEvent.change(screen.getByLabelText('Filter changed files'), { target: { value: 'src/' } });
@@ -253,8 +305,8 @@ describe('repository workflows (mocked IPC)', () => {
   });
   it('keeps conflict resolution explicit and prevents group staging during unknown operations', async () => {
     repository.status = { ...repository.status, operationContext: { kind: 'cherryPick', stopReason: 'unknown', sourceOids: [], sourceRef: null, originalHead: null, targetBranch: null, reason: 'Review interrupted operation.', canContinue: false, canAbort: false, canSkip: false } };
-    vi.mocked(api.getStatus).mockResolvedValue(repository.status);
-    vi.mocked(api.getChanges).mockResolvedValue({ snapshotId: 'guarded', files: [file, { ...file, fileId: 'conflict', displayPath: 'conflict.txt', conflicted: true }] });
+    mockStatus = repository.status;
+    mockChanges = { snapshotId: 'guarded', files: [file, { ...file, fileId: 'conflict', displayPath: 'conflict.txt', conflicted: true }] };
     render(<RepositoryView repository={repository} />);
     const stage = await screen.findByRole('button', { name: 'Stage all (1)' });
     expect((stage as HTMLButtonElement).disabled).toBe(true);
@@ -263,10 +315,10 @@ describe('repository workflows (mocked IPC)', () => {
     expect(api.planAction).not.toHaveBeenCalled();
   });
   it('treats porcelain dot status as unchanged and keeps index/worktree lists separate', async () => {
-    vi.mocked(api.getChanges).mockResolvedValue({ snapshotId: 'changes', files: [
+    mockChanges = { snapshotId: 'changes', files: [
       { ...file, fileId: 'staged-only', displayPath: 'staged.txt', worktreeStatus: '.' },
       { ...file, fileId: 'unstaged-only', displayPath: 'unstaged.txt', indexStatus: '.' },
-    ] });
+    ] };
     render(<RepositoryView repository={repository} />);
     expect(await screen.findAllByRole('button', { name: 'staged.txt' })).toHaveLength(1);
     expect(await screen.findAllByRole('button', { name: 'unstaged.txt' })).toHaveLength(1);
@@ -375,19 +427,23 @@ describe('repository workflows (mocked IPC)', () => {
   });
   it('exposes ordinary merge abort but prevents continuation while conflicts remain', async () => {
     repository.status = { ...repository.status, gitState: 'merge', counts: { staged: 0, unstaged: 0, untracked: 0, conflicted: 1 } };
-    vi.mocked(api.getStatus).mockResolvedValue(repository.status);
+    mockStatus = repository.status;
     render(<RepositoryView repository={repository} />);
     expect((screen.getByRole('button', { name: 'Continue merge' }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(screen.getByRole('button', { name: 'Abort merge' }));
+    const abort = screen.getByRole('button', { name: 'Abort merge' }) as HTMLButtonElement;
+    await waitFor(() => expect(abort.disabled).toBe(false));
+    fireEvent.click(abort);
     await screen.findByRole('dialog');
     expect(api.planAction).toHaveBeenLastCalledWith(repository.repositoryId, { kind: 'abortMerge', statusSnapshotId: repository.status.snapshotId });
     expect(api.runAction).not.toHaveBeenCalled();
   });
   it('continues a resolved ordinary merge through a fresh plan', async () => {
     repository.status = { ...repository.status, gitState: 'merge' };
-    vi.mocked(api.getStatus).mockResolvedValue(repository.status);
+    mockStatus = repository.status;
     render(<RepositoryView repository={repository} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Continue merge' }));
+    const proceed = screen.getByRole('button', { name: 'Continue merge' }) as HTMLButtonElement;
+    await waitFor(() => expect(proceed.disabled).toBe(false));
+    fireEvent.click(proceed);
     const preview = await screen.findByRole('dialog');
     fireEvent.click(within(preview).getByRole('button', { name: 'Run continueMerge' }));
     await waitFor(() => expect(api.runAction).toHaveBeenCalledWith('plan'));
@@ -395,7 +451,7 @@ describe('repository workflows (mocked IPC)', () => {
   });
   it('restores squash review from backend state and offers an explicit normal commit without ordinary abort', async () => {
     repository.status = { ...repository.status, gitState: 'squashMerge', squashMerge: { originalHead: 'original-tip', sourceOid: 'source-tip', sourceRef: 'refs/heads/feature' } };
-    vi.mocked(api.getStatus).mockResolvedValue(repository.status);
+    mockStatus = repository.status;
     render(<RepositoryView repository={repository} />);
     expect(screen.getByText('Squash merge review')).toBeTruthy();
     expect(screen.getByRole('status', { name: 'Git operation' }).textContent).toContain('Original HEAD: original-tip');
@@ -408,7 +464,7 @@ describe('repository workflows (mocked IPC)', () => {
   });
   it('keeps combine message when backend rejects a stale preview and never executes it', async () => {
     repository.status = { ...repository.status, dirty: false };
-    vi.mocked(api.getStatus).mockResolvedValue(repository.status);
+    mockStatus = repository.status;
     vi.mocked(api.getHistory).mockResolvedValue({ ...fixtures.history, commits: fixtures.history.commits.map(commit => ({ ...commit, parents: [commit.parents[0]] })) });
     vi.mocked(api.planAction).mockResolvedValue({ kind: 'blocked', reason: 'Branch changed after selection', error: null });
     render(<RepositoryView repository={repository} />);
@@ -422,7 +478,7 @@ describe('repository workflows (mocked IPC)', () => {
   });
   it('retains combined message after execution failure and reopening the panel', async () => {
     repository.status = { ...repository.status, dirty: false };
-    vi.mocked(api.getStatus).mockResolvedValue(repository.status);
+    mockStatus = repository.status;
     vi.mocked(api.getHistory).mockResolvedValue({ ...fixtures.history, commits: fixtures.history.commits.map(commit => ({ ...commit, parents: [commit.parents[0]] })) });
     vi.mocked(api.runAction).mockResolvedValue({ ...fixtures.failedAction, repositoryId: repository.repositoryId, action: 'combineCommits' });
     render(<RepositoryView repository={repository} />);

@@ -1,5 +1,9 @@
 # Git View user guide
 
+Refresh, Activity, and branch picker coverage reviewed 5 December 2026 against
+the working tree based on `6175614`. Ref navigation and cherry-pick coverage
+was reviewed against `6175614`.
+
 Reviewed 9 October 2026 for version 0.1.0, including the automatic packaging and
 draft-release workflow, configured-upstream group push based on progressive-status
 commit `2edd67c`, and group branch switching at `8c8c3e4`.
@@ -137,6 +141,14 @@ opens the existing switch/create/remote checkout/merge/rebase forms in History;
 opening a form does not change Git state. History branch rows still only filter
 history. The circular-arrow **Refresh** button refreshes local state; it does
 not fetch. **Fetch**, **Pull**, and **Push** remain separate reviewed operations.
+
+**Refreshing repository…** appears during local refresh, including after an
+operation and when returning focus to Git View. The view keeps previous data
+visible where available and disables actions that depend on reads still in
+progress. Status and changed files update together, independently of history,
+refs, and remotes. If a read fails, use its **Retry** button to reload just
+that section, or choose **Refresh** to reload all repository data. **Fetching
+remote…** shows while a fetch operation runs.
 
 **Stashes** is next to Changes and History. **More (…) → Combine commits…** opens
 the history rewrite workflow; **More → Find in history…** opens and focuses
@@ -639,6 +651,11 @@ focus when a result changes. It is available in Changes, History and Stashes.
   truncated-output warning. **Operation details** expands the ID, recorded start
   and finish times, exit code, optional batch/error IDs, and available bounded
   diagnostic text. Not every operation records output; missing values are labeled.
+- After a local branch switch, fetch, or fast-forward pull attempts to start Git,
+  expand **Git commands** on the operation. The entry shows the command and its
+  purpose, recorded outcome, elapsed time, and exit code when available. Branch
+  and remote arguments appear as placeholders. Use the existing operation
+  review to identify the selected target.
 
 Times use your device's locale. The drawer reads Git View's existing backend
 operation records; it is not a complete log of external terminal commands and is
@@ -772,6 +789,12 @@ this opens and focuses its form in the History sidebar. You can also choose
 **History** to access the same controls directly.
 In a compact window, open **History scope and branches** above the history search
 first; the toolbar's branch menu is a direct alternative.
+
+Choose **Branch actions → Find branches…** from Changes or History to open both
+branch selectors and focus the filter. Type part of a branch name, full ref,
+or remote name to narrow the lists. Clear the filter to see all candidates.
+Selecting a candidate leaves Git state unchanged until you preview and confirm
+the switch or checkout.
 
 Expand **Switch branch**, select a local branch, choose **Preview switch**, and
 confirm the target. Git View rechecks repository state before execution.
