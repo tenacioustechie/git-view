@@ -14,6 +14,33 @@ impl GitEngine {
         repository_id: &str,
         action: RepositoryAction,
     ) -> AppResult<PreparedAction> {
+        // A strategy pull fetches during preview, then plans against the fresh
+        // snapshot so execution integrates exactly the reviewed upstream commit.
+        if let RepositoryAction::Pull {
+            status_snapshot_id,
+            mode: Some(mode),
+        } = &action
+        {
+            let fresh = self
+                .fetch_for_pull(repository_id, status_snapshot_id)
+                .await?;
+            return self
+                .prepare_action_now(
+                    repository_id,
+                    RepositoryAction::Pull {
+                        status_snapshot_id: fresh,
+                        mode: Some(*mode),
+                    },
+                )
+                .await;
+        }
+        self.prepare_action_now(repository_id, action).await
+    }
+    async fn prepare_action_now(
+        &self,
+        repository_id: &str,
+        action: RepositoryAction,
+    ) -> AppResult<PreparedAction> {
         let repo = self.repository(repository_id).await?;
         let initial_config = self.config_fingerprint(&repo).await?;
         let observed = self.observe(&repo).await?;
@@ -52,6 +79,8 @@ impl GitEngine {
         let mut rebase = None;
         let mut stash = None;
         let mut hunk = None;
+        let mut tag = None;
+        let mut pull = None;
         let finish_squash = matches!(action, RepositoryAction::Commit { .. })
             && status.git_state == GitState::SquashMerge;
         let snapshot_id = match &action {
@@ -60,7 +89,9 @@ impl GitEngine {
             RepositoryAction::Commit {
                 status_snapshot_id, ..
             }
-            | RepositoryAction::Pull { status_snapshot_id }
+            | RepositoryAction::Pull {
+                status_snapshot_id, ..
+            }
             | RepositoryAction::Push {
                 status_snapshot_id, ..
             }
@@ -112,6 +143,7 @@ impl GitEngine {
                 status_snapshot_id, ..
             } => Some(status_snapshot_id),
             RepositoryAction::Fetch { .. }
+            | RepositoryAction::CreateTag { .. }
             | RepositoryAction::StageHunk { .. }
             | RepositoryAction::UnstageHunk { .. } => None,
         };
@@ -146,11 +178,43 @@ impl GitEngine {
                 ]);
                 destination = Some(remote.name.clone());
             }
-            RepositoryAction::Pull { .. } => {
-                if status.dirty {
+            RepositoryAction::Pull {
+                mode: Some(mode), ..
+            } => {
+                let integration = self.prepare_pull_integration(&repo, status, *mode).await?;
+                target_ref = Some((
+                    integration.preview.upstream_ref.clone(),
+                    integration.preview.upstream_oid.clone(),
+                ));
+                destination = Some(integration.destination);
+                if integration.preview.strategy == PullMode::Rebase {
+                    let (prepared, command, description) = self
+                        .prepare_rebase(&repo, status, &action)
+                        .await
+                        .map_err(|mut error| {
+                            error
+                                .message
+                                .push_str(" You can choose Pull with merge instead.");
+                            error
+                        })?;
+                    rebase = Some(prepared);
+                    args = command;
+                    summary = Some(description);
+                } else {
+                    args = integration.args;
+                    summary = Some(integration.summary);
+                }
+                pull = Some(integration.preview);
+            }
+            RepositoryAction::Pull { mode: None, .. } => {
+                // Untracked files alone do not block a fast-forward pull: Git
+                // aborts without changes if an incoming path would overwrite one.
+                let counts = &status.counts;
+                if counts.staged + counts.unstaged + counts.conflicted > 0 || status.submodule_dirty
+                {
                     return Err(AppError::new(
                         "dirty",
-                        "Working tree has changes; resolve them before pulling.",
+                        "Working tree has staged, modified or conflicted files; resolve them before pulling. Untracked files alone do not block pull.",
                     ));
                 }
                 if status.git_state != GitState::Idle {
@@ -320,6 +384,31 @@ impl GitEngine {
                 }
                 args = runner::args(&["commit", "--file=-"]);
                 input = Some(message.as_bytes().to_vec());
+            }
+            RepositoryAction::CreateTag {
+                commit_snapshot_id,
+                target_oid,
+                name,
+                message,
+            } => {
+                let prepared = self
+                    .prepare_tag(&repo, status, commit_snapshot_id, target_oid, name, message)
+                    .await?;
+                args = runner::args(&[
+                    "--no-replace-objects",
+                    "tag",
+                    "--annotate",
+                    "--file=-",
+                    "--",
+                    name,
+                    target_oid,
+                ]);
+                input = Some(message.as_bytes().to_vec());
+                destination = Some(prepared.preview().full_ref.clone());
+                summary = Some(format!(
+                    "Create annotated local tag {name} at selected commit {target_oid}. The tag is not pushed."
+                ));
+                tag = Some(prepared);
             }
             RepositoryAction::CreateBranch {
                 name,
@@ -719,7 +808,8 @@ impl GitEngine {
             || cherry.is_some()
             || rebase.is_some()
             || stash.is_some()
-            || hunk.is_some())
+            || hunk.is_some()
+            || tag.is_some())
             && config_fingerprint != initial_config
         {
             return Err(AppError::new(
@@ -744,6 +834,9 @@ impl GitEngine {
             rebase,
             stash,
             hunk,
+            tag,
+            pull,
+            abort_on_conflict: false,
             action,
             args,
             input,
@@ -867,6 +960,9 @@ impl GitEngine {
         if let Some(stash) = &plan.stash {
             return Box::pin(self.execute_stash(plan, stash, &canceled)).await;
         }
+        if let Some(tag) = &plan.tag {
+            return Box::pin(self.execute_tag(plan, tag, &canceled)).await;
+        }
         let _squash_activity = plan
             .squash_start
             .as_ref()
@@ -877,7 +973,17 @@ impl GitEngine {
         let recorded_command = match plan.action {
             RepositoryAction::SwitchBranch { .. } => Some(runner::RecordedCommand::SwitchBranch),
             RepositoryAction::Fetch { .. } => Some(runner::RecordedCommand::Fetch),
-            RepositoryAction::Pull { .. } => Some(runner::RecordedCommand::FastForwardPull),
+            RepositoryAction::Pull { mode: None, .. } => {
+                Some(runner::RecordedCommand::FastForwardPull)
+            }
+            RepositoryAction::Pull { .. }
+                if plan
+                    .pull
+                    .as_ref()
+                    .is_some_and(|preview| preview.strategy == PullMode::FastForward) =>
+            {
+                Some(runner::RecordedCommand::FastForwardMerge)
+            }
             _ => None,
         };
         let output = if let Some(command) = recorded_command {
@@ -898,6 +1004,11 @@ impl GitEngine {
         if let Some(journal) = &plan.squash_start {
             merge::finish_attempt(&plan.repository, &journal.operation_id)?;
         }
+        // Read Git's line-structured stderr before `checked` redacts it into one line.
+        let overwrite_paths = (output.code != 0
+            && matches!(plan.action, RepositoryAction::Pull { .. }))
+        .then(|| untracked_overwrite_paths(&String::from_utf8_lossy(&output.stderr)))
+        .flatten();
         let output=runner::checked(output).map_err(|mut error| {
             if matches!(plan.action, RepositoryAction::Push { .. }) {
                 error.code="outcome_uncertain".into();
@@ -907,13 +1018,42 @@ impl GitEngine {
                 error.code="outcome_uncertain".into();
                 error.message=format!("Switch returned an error and may already have changed HEAD or files (for example, before a hook failed). Refresh and inspect before retrying. {}", error.message);
             }
+            if let Some(paths) = &overwrite_paths {
+                error.code="untracked_would_be_overwritten".into();
+                error.message=format!("Pull stopped without changes: incoming commits would overwrite untracked files ({paths}). Move, rename or delete them, then preview Pull again.");
+            }
             if !matches!(plan.action,RepositoryAction::Fetch{..}|RepositoryAction::Push{..}) && plan.repository.git_dir.join("index.lock").exists() {
                 error.code="lock_conflict".into();
                 error.message="Git could not acquire the repository index lock. Another Git process may be active; no lock was removed.".into();
                 error.retryable=true;
             }
             error
-        })?;
+        });
+        let output = match output {
+            Ok(output) => output,
+            Err(mut error) => {
+                // A pull merge that stops on conflicts is resumable through the
+                // ordinary merge guidance, like a stopped rebase.
+                if plan
+                    .pull
+                    .as_ref()
+                    .is_some_and(|p| p.strategy == PullMode::Merge)
+                    && error.code != "lock_conflict"
+                {
+                    if let Ok(after) = self.observe(&plan.repository).await {
+                        let status = after.status.unwrap();
+                        if status.git_state == GitState::Merge {
+                            error.code = "merge_stopped".into();
+                            error.message = format!(
+                                "Merge stopped with {} conflicted file(s). Resolve them, stage the results, then choose Continue merge, or Abort merge to restore the branch.",
+                                status.counts.conflicted
+                            );
+                        }
+                    }
+                }
+                return Err(error);
+            }
+        };
         if let RepositoryAction::SwitchBranch { local_ref, .. } = &plan.action {
             let observed = self.observe(&plan.repository).await.map_err(|error| AppError::new("outcome_uncertain", format!("Switch completed, but the resulting repository state could not be verified. Refresh and inspect before retrying. {}", error.message)))?;
             let expected = plan.target_ref.as_ref().map(|(_, oid)| oid);
@@ -927,7 +1067,7 @@ impl GitEngine {
         }
         if matches!(
             plan.action,
-            RepositoryAction::Fetch { .. } | RepositoryAction::Pull { .. }
+            RepositoryAction::Fetch { .. } | RepositoryAction::Pull { mode: None, .. }
         ) {
             self.state
                 .lock()
@@ -939,5 +1079,60 @@ impl GitEngine {
             exit_code: output.code,
             output_truncated: output.truncated,
         })
+    }
+}
+/// Paths Git listed when a fast-forward refused to overwrite untracked files, or
+/// `None` when the output is not that refusal (for example, a translated message).
+fn untracked_overwrite_paths(details: &str) -> Option<String> {
+    const LIMIT: usize = 5;
+    let mut lines = details
+        .lines()
+        .skip_while(|line| !line.contains("untracked working tree files would be overwritten"));
+    lines.next()?;
+    let paths: Vec<&str> = lines
+        .take_while(|line| line.starts_with('\t'))
+        .map(str::trim)
+        .collect();
+    if paths.is_empty() {
+        return None;
+    }
+    let mut listed = paths
+        .iter()
+        .take(LIMIT)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if paths.len() > LIMIT {
+        listed.push_str(&format!(" and {} more", paths.len() - LIMIT));
+    }
+    Some(listed)
+}
+#[cfg(test)]
+mod untracked_overwrite_tests {
+    use super::untracked_overwrite_paths;
+    #[test]
+    fn lists_paths_from_git_refusal() {
+        let details = "From /remote\n   1..2  main -> origin/main\nUpdating 1..2\nerror: The following untracked working tree files would be overwritten by merge:\n\tincoming.txt\n\tdir/other\nPlease move or remove them before you merge.\nAborting\n";
+        assert_eq!(
+            untracked_overwrite_paths(details).as_deref(),
+            Some("incoming.txt, dir/other")
+        );
+    }
+    #[test]
+    fn caps_long_lists() {
+        let files: String = (1..=7).map(|n| format!("\tf{n}\n")).collect();
+        let details = format!("error: The following untracked working tree files would be overwritten by merge:\n{files}Aborting\n");
+        assert_eq!(
+            untracked_overwrite_paths(&details).as_deref(),
+            Some("f1, f2, f3, f4, f5 and 2 more")
+        );
+    }
+    #[test]
+    fn ignores_other_failures() {
+        assert_eq!(
+            untracked_overwrite_paths("fatal: Not possible to fast-forward, aborting.\n"),
+            None
+        );
+        assert_eq!(untracked_overwrite_paths(""), None);
     }
 }

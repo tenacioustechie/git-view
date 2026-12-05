@@ -12,6 +12,7 @@ const commandDescriptions: Record<string, string> = {
   switch: 'Changes the checked-out local branch.',
   fetch: 'Downloads refs and objects from the remote.',
   pull: 'Fetches upstream changes and updates the branch if a fast-forward is possible.',
+  merge: 'Fast-forwards the checked-out branch to the reviewed upstream commit.',
 };
 const commandStates: Record<GitCommandStep['state'], string> = {
   succeeded: 'Succeeded',

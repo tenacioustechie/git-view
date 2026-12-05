@@ -23,7 +23,10 @@ Unified and Side-by-side; working/history previews also offer hunk navigation.
 **File history** opens paged, read-only path history from a selected working or
 historical file, with explicit revision scope and current/previous rename paths.
 **Blame** shows committed line attribution and opens the attributed commit's
-patch. Working-file entry points explicitly read recorded HEAD, not local edits.
+patch. A selected commit can create a reviewed annotated local tag without
+publishing it. The app-bar **Updates** menu checks GitHub for a newer published
+release (automatically at startup and daily unless turned off) and opens its
+download page. Working-file entry points explicitly read recorded HEAD, not local edits.
 These changes
 are not yet in the collected native packages.
 See [Feature status](docs/FEATURE_STATUS.md) for what is implemented and what remains.
@@ -44,11 +47,12 @@ Install the pinned dependencies with `pnpm install --frozen-lockfile`. Run `pnpm
 
 | Document | Purpose |
 | --- | --- |
-| [User guide](docs/USER_GUIDE.md) | Opening repositories, groups, discovery, history, commits, text-hunk staging, remote actions, cherry-pick, guided rebase, stashes, merges, and recovery |
+| [User guide](docs/USER_GUIDE.md) | Opening repositories, groups, discovery, history, commits, local tags, text-hunk staging, remote actions, cherry-pick, guided rebase, stashes, merges, and recovery |
 | [Build and installation guide](docs/BUILD_GUIDE.md) | Prerequisites, local development, source checks, release packages, installation, and the current GitHub Actions pipeline |
 | [Feature status](docs/FEATURE_STATUS.md) | Current completion inventory, remaining roadmap, and verification gaps |
 | [Next feature stage](docs/NEXT_STAGE.md) | Confirmed delivery sequence, feature boundaries, acceptance criteria, and implementation preparation |
 | [Everyday Git roadmap](docs/DAILY_GIT_ROADMAP.md) | Repository refresh and Activity progress, planned branch updates, ref management, and conflict workflows |
+| [Create tag design](docs/TAG_DESIGN.md) | Implemented local annotated tag creation at an exact selected commit, with safeguards and remaining acceptance work |
 | [Development machine setup](Dev-Machine-Setup.md) | Mac and Windows prerequisites, SSH access, and readiness checks |
 | [Product and UX](docs/PRODUCT.md) | Scope, screens, CLI behavior, workflows, and feature milestones |
 | [Decisions](docs/DECISIONS.md) | Confirmed requirements, open questions, and working defaults |
@@ -59,7 +63,7 @@ Install the pinned dependencies with `pnpm install --frozen-lockfile`. Run `pnpm
 | [Overnight build](docs/OVERNIGHT.md) | Dependencies, subagent ownership, checkpoints, and kickoff prompt |
 | [Acceptance](docs/ACCEPTANCE.md) | Meaningful tests, platform checks, and morning handoff criteria |
 
-Git View uses the installed Git and operating system webview. Normal hooks, signing, and credential helpers remain in effect. Pull is explicitly fast-forward-only and skips dirty repositories; it never automatically stashes or rebases.
+Git View uses the installed Git and operating system webview. Normal hooks, signing, and credential helpers remain in effect. Pull (repository or group) fetches, shows a review, then rebases local commits onto the upstream by default (or merges, or fast-forwards only, as chosen); a group member that hits conflicts is aborted unchanged and marked needs attention. Pull skips repositories with tracked changes and never stashes or pushes.
 
 Local launcher examples:
 

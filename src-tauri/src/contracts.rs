@@ -474,6 +474,11 @@ pub enum RepositoryAction {
     },
     Pull {
         status_snapshot_id: String,
+        /// `None` keeps the original fetch-and-fast-forward pull used by group
+        /// batches. `Some` fetches the upstream during preview, then integrates
+        /// the exact fetched commit with the chosen strategy.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<PullMode>,
     },
     Push {
         status_snapshot_id: String,
@@ -486,6 +491,12 @@ pub enum RepositoryAction {
         name: String,
         start_oid: String,
         switch_after_create: bool,
+    },
+    CreateTag {
+        commit_snapshot_id: String,
+        target_oid: String,
+        name: String,
+        message: String,
     },
     SwitchBranch {
         status_snapshot_id: String,
@@ -579,6 +590,7 @@ impl RepositoryAction {
             Self::Pull { .. } => "pull",
             Self::Push { .. } => "push",
             Self::CreateBranch { .. } => "createBranch",
+            Self::CreateTag { .. } => "createTag",
             Self::SwitchBranch { .. } => "switchBranch",
             Self::CheckoutRemoteBranch { .. } => "checkoutRemoteBranch",
             Self::Merge { .. } => "merge",
@@ -627,6 +639,7 @@ pub struct RewriteRecord {
     rename_all = "camelCase",
     rename_all_fields = "camelCase"
 )]
+#[allow(clippy::large_enum_variant)]
 pub enum RepositoryActionPlan {
     Eligible {
         plan_id: String,
@@ -635,11 +648,41 @@ pub enum RepositoryActionPlan {
         destination: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rebase_preview: Option<RebasePreview>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag_preview: Option<TagPreview>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pull_preview: Option<PullPreview>,
     },
     Blocked {
         reason: String,
         error: Option<AppError>,
     },
+}
+/// How a single-repository pull integrates a diverged upstream. A branch that
+/// is only behind is fast-forwarded in every mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PullMode {
+    Rebase,
+    Merge,
+    FastForward,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullPreview {
+    pub mode: PullMode,
+    /// What will actually run: `fastForward`, `merge`, or `rebase`.
+    pub strategy: PullMode,
+    pub branch: String,
+    pub head_oid: String,
+    pub upstream_ref: String,
+    pub upstream_oid: String,
+    pub remote: String,
+    /// Upstream commits not on the branch.
+    pub incoming: u32,
+    /// Branch commits not on the upstream.
+    pub local: u32,
+    pub fetched_at: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -656,6 +699,16 @@ pub struct RebasePreview {
 pub struct RebaseCommit {
     pub oid: String,
     pub subject: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagPreview {
+    pub name: String,
+    pub full_ref: String,
+    pub target_oid: String,
+    pub subject: String,
+    pub annotated: bool,
+    pub signing: String,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -753,6 +806,11 @@ pub struct BatchRequest {
     pub action: String,
     pub branch_filter: Option<String>,
     pub target_branch: Option<String>,
+    /// Pull strategy for a pull batch. Omitted keeps fetch-and-fast-forward.
+    /// With a mode, preview fetches each member and a member whose rebase or
+    /// merge stops on conflicts is aborted back to its original commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_mode: Option<PullMode>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -775,6 +833,8 @@ pub struct BatchPlan {
     pub action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_mode: Option<PullMode>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

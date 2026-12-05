@@ -7,6 +7,8 @@ mod file_history;
 mod history;
 mod hunks;
 mod merge;
+mod pull;
+pub use pull::batch_pull_summary;
 mod rebase;
 mod ref_guard;
 mod remote_checkout;
@@ -16,6 +18,7 @@ mod runner;
 mod stash;
 mod stash_atomic;
 mod status;
+mod tags;
 use crate::contracts::*;
 use sha2::{Digest, Sha256};
 use std::{
@@ -102,6 +105,19 @@ pub struct PreparedAction {
     pub(crate) rebase: Option<rebase::RebasePlan>,
     pub(crate) stash: Option<stash::StashPlan>,
     pub(crate) hunk: Option<hunks::HunkPlan>,
+    pub(crate) tag: Option<tags::TagPlan>,
+    pub(crate) pull: Option<PullPreview>,
+    /// Batch pulls never leave a member mid-rebase or mid-merge.
+    pub(crate) abort_on_conflict: bool,
+}
+impl PreparedAction {
+    pub fn pull_preview(&self) -> Option<PullPreview> {
+        self.pull.clone()
+    }
+    /// Marks a strategy pull so a conflict stop is aborted automatically.
+    pub fn abort_pull_on_conflict(&mut self) {
+        self.abort_on_conflict = self.pull.is_some();
+    }
 }
 impl PreparedAction {
     /// Restrict a filtered batch fetch to the HEAD observed in its preview.

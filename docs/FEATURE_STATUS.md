@@ -4,9 +4,15 @@ Everyday repository workflow coverage reviewed 5 December 2026 in the working
 tree based on `6175614`. See the [Everyday Git roadmap](DAILY_GIT_ROADMAP.md)
 for the delivery sequence and remaining acceptance checks.
 
-Reviewed 11 October 2026, including the first hosted packaging runs and Windows
-loader diagnosis, plus the automatic packaging and draft-release
-workflow, configured-upstream group push based on progressive-status commit
+Reviewed 12 November 2026 for group pull modes (branch
+`feature/group-pull-modes`, based on `8db9823`), single-repository pull modes (branch
+`feature/pull-modes`, based on `02b6ef1`) and the update availability check
+(branch `feature/update-check`, based on `1008d83`); previously reviewed 7 November 2026
+for pull with untracked-only changes (branch
+`fix/pull-with-untracked-files`, based on `40fb5d3`); previously reviewed 22 October 2026, including the implemented selected-commit tag workflow,
+the complete hosted packaging matrix,
+resolved Windows loader/Git 2.56 compatibility, and the automatic packaging and
+draft-release workflow, configured-upstream group push based on progressive-status commit
 `2edd67c`, group switching at `8c8c3e4`
 (following blame commit `9a5ee62`) and guided linear rebase at source checkpoint
 `d9af4e6` and the earlier A1–A4 workflows, against the
@@ -39,15 +45,17 @@ refer to the delivered runbook workflows on tested platforms.
 
 | Area | Implemented | Outstanding in the product plan |
 | --- | --- | --- |
+| Updates | App-bar **Updates** menu: automatic check of the latest published GitHub Release at startup and daily (on by default, can be turned off), manual check, **Update Git View…** opening the validated release page, per-version skip | In-app download/install/relaunch with `tauri-plugin-updater` for macOS, Windows NSIS and Linux AppImage (stage B; requires an updater signing key and `latest.json` release asset); `.deb` installs keep the release-page flow; optional pre-release channel |
 | Launch | Repository/nested-path CLI, JSON project CLI, discovery CLI, help/version, local wrappers, one-window forwarding with navigation guards | Installed PATH integration, further installation polish, additional windows, group templates |
 | History | Virtualized paged graph, persistent selected-row highlight, parent continuity, refs, branch/tag scopes, message/body and author/email search, full/prefix commit-ID search, snapshot paging | Advanced revision-query UI |
+| Tags | Local/fetched tag refs, History scopes and commit badges; reviewed annotated local-tag creation at an exact selected commit, with configured signing respected, dirty-file preservation and no implicit publication | Explicit tag publication, lightweight tags, replacement/deletion and broader management are deferred; remaining platform acceptance is tracked in [Create tag design](TAG_DESIGN.md) and Build status |
 | Details | Full messages/identities/parents, parent-specific filterable file browser with keyboard selection, collapsible commit information, independently scrolling unified/side-by-side diffs with line numbers/full-row colours, hunk navigation, binary/truncation states; read-only literal-path file history; committed-revision blame with attribution-commit inspection | Syntax highlighting, uncommitted-content blame, automatic rename-following file history and arbitrary-path browsing |
 | Working changes | Staged/unstaged/untracked/conflicted states, whole-file and explicit selected-subset stage/unstage, supported complete text-hunk stage/unstage, staged-only commit, session draft retention, hook/signing failure handling; named stash creation/inspection, retained Apply, reviewed exact-entry Delete and recovery | Individual-line staging; expanded hunk support for excluded file types |
-| Remotes | Fetch, clean-only fast-forward pull, explicit normal single-repository push, optional upstream setup; reviewed configured-upstream batch push | Editable per-member batch-push destinations; hosting integrations only if requested |
+| Remotes | Fetch; single-repository pull that fetches, reviews and then rebases (default), merges or fast-forwards only, with conflicts stopping for the existing rebase/merge guidance; group pull in the same modes, fetched in preview, with conflicting members aborted back to their original commit and marked needs attention; explicit normal single-repository push, optional upstream setup; reviewed configured-upstream batch push | Parallel fetching for large group pull previews; editable per-member batch-push destinations; hosting integrations only if requested |
 | Repository Activity | Session operation history, diagnostics, redacted Git command steps for local switch, fetch and fast-forward pull | Additional actions and preflight steps; shell-specific copyable teaching commands |
 | Repository refresh | Visible progress, independently published reads, shared status and changes snapshot, and targeted retry after a failed read | Warm and cold desktop measurements on small and large repositories |
 | Branches | Searchable local and fetched remote branch selectors, local create/switch with previews, explicit remote tracking checkout, ordinary merge, squash merge from local or remote refs, reviewed single non-merge cherry-pick; guided linear rebase onto an existing local or fetched remote branch with Continue, reviewed Skip, Abort, backup and stopped-state guidance | Per-candidate upstream and occupancy display, dirty switching, integration-branch updates, merge-preserving or arbitrary interactive rebase; multi-commit and merge-commit cherry-pick excluded from A2 |
-| Groups | Versioned JSON, create/edit/save/save-as, labels, locate/remove/add, external-edit protection, state/branch/name filters, selection, batch fetch/pull; reviewed shared-local-branch switching (B1); progressive saved-project opening/refresh, bounded reads, stop/retry and generation guards (B2); reviewed configured-upstream push with pinned commits, independent outcomes, queued cancellation and fresh retries (B3) | Further large-group tuning; per-member switch targets/remote branch creation excluded from B1; editable per-member push destinations excluded from B3; create/save still wait for status |
+| Groups | Versioned JSON, create/edit/save/save-as, labels, locate/remove/add, external-edit protection, state/branch/name filters, selection, batch fetch/pull (untracked-only members included); reviewed shared-local-branch switching (B1); progressive saved-project opening/refresh, bounded reads, stop/retry and generation guards (B2); reviewed configured-upstream push with pinned commits, independent outcomes, queued cancellation and fresh retries (B3) | Further large-group tuning; per-member switch targets/remote branch creation excluded from B1; editable per-member push destinations excluded from B3; create/save still wait for status |
 | Discovery | Bounded depth-controlled scanning, ordinary/linked worktree detection, reviewed new-project creation and draft additions, duplicate exclusion, partial-result warnings | No further discovery feature required by the current plan; nested/skipped paths require explicit addition |
 | Existing-commit squash | Consecutive linear tip selection, editable message, exact-tree replacement, backup refs, journal, guarded recovery including later file edits | No missing feature in the agreed initial Combine commits scope; arbitrary selections are outside this implementation |
 | Conflicts | Shared source/target and index-conflict guidance, external-editor resolution, stage resolution, ordinary merge/cherry-pick/rebase continuation and recovery, explicit reviewed Skip, interrupted-marker review, persistent squash review state | Integrated three-way conflict editor |
@@ -211,9 +219,9 @@ exhaustive keyboard-only pass through every workflow. The unsigned Mac bundle
 was rebuilt; installed apps and collected packages remain unchanged.
 
 - The hosted GitHub workflow has passed its complete macOS arm64, macOS x64 and
-  Linux x64 check/package/artifact paths. The Windows loader fix passes the full
-  local Windows 11 gate and NSIS build; its hosted Windows Server confirmation
-  remains pending. Failure diagnostics remain available if the loader regresses.
+  Linux x64 check/package/artifact paths, plus the complete Windows x64 Rust,
+  package, smoke and artifact path on Git for Windows 2.56. Failure diagnostics
+  remain available if the loader regresses.
 - The repository activity-drawer working tree on `dd38547` passes **189 frontend
   tests and 57 native workflow checks on macOS**, with a rebuilt unsigned Mac app.
   Its initial Windows verification stalled before producing test output. The
@@ -248,10 +256,20 @@ was rebuilt; installed apps and collected packages remain unchanged.
 - The [GitHub workflow](../.github/workflows/build.yml) runs checks and package
   builds for pull requests, `main` pushes, version tags and manual dispatches on
   macOS arm64/x64, Windows x64 and Linux x64. Tag runs assemble verified assets
-  into a draft GitHub Release; a person must review and publish it. A complete
-  four-platform run and tag-triggered draft creation remain unverified pending
-  hosted confirmation of the Windows fix. Downloaded-package acceptance,
+  into a draft GitHub Release; a person must review and publish it. The complete
+  four-platform hosted matrix is verified; tag-triggered draft creation remains
+  unverified. Downloaded-package acceptance,
   signing/notarization and native GUI/installer acceptance also remain open.
+- Pull modes are covered by Rust integration tests in disposable repositories,
+  component tests, and on macOS the native smoke group Pull all (default rebase).
+  Single-repository pull is not driven by native smoke. Windows/Linux native
+  runs, real remote services and case-insensitive path collisions remain
+  unverified for the new modes. A group pull preview fetches members one at a
+  time.
+- The update check is unit/component-tested, and an explicitly run Rust test
+  reached GitHub successfully on macOS; it is not covered by native smoke runs (which never
+  contact the network). Proxy environments, Windows/Linux live checks and the
+  browser hand-off on each platform remain unverified.
 - Remote operations are tested against disposable local remotes; real remote-service
   authentication remains unverified.
 - Complete screen-reader/Tab traversal and long-group scroll restoration still
@@ -282,7 +300,7 @@ current Windows 11 verification checkpoint.
 ## Explicitly outside initial scope
 
 Cloud accounts, PR review, hosted repository browsing, automatic cloning,
-telemetry, terminal emulator, automatic updater, submodule lifecycle management,
+telemetry, terminal emulator, silent background installation of updates, submodule lifecycle management,
 worktree creation, arbitrary interactive rebase, force push, hard reset, and
 discard UI remain outside initial scope. Existing worktrees are supported;
 submodule state can be displayed and its repository opened separately.

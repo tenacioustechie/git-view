@@ -134,6 +134,8 @@ impl Operations {
                 let summary = prepared.summary.clone();
                 let destination = prepared.destination.clone();
                 let rebase_preview = prepared.rebase.as_ref().and_then(|plan| plan.preview());
+                let tag_preview = prepared.tag.as_ref().map(|plan| plan.preview());
+                let pull_preview = prepared.pull_preview();
                 let mut state = self.state.lock().await;
                 state.plans.retain(|_, p| {
                     p.created.elapsed() < Duration::from_secs(300) || p.operation_id.is_some()
@@ -159,6 +161,8 @@ impl Operations {
                     summary,
                     destination,
                     rebase_preview,
+                    tag_preview,
+                    pull_preview,
                 }
             }
         }
@@ -173,7 +177,11 @@ impl Operations {
             return Err(stale());
         }
         let prepared = plan.prepared.clone();
-        let operation = queued(None, None, Some(plan.repository_id.clone()), &plan.action);
+        let mut operation = queued(None, None, Some(plan.repository_id.clone()), &plan.action);
+        if prepared.tag.is_some() {
+            operation.destination = prepared.destination.clone();
+            operation.summary = Some(prepared.summary.clone());
+        }
         state.plans.get_mut(plan_id).unwrap().operation_id = Some(operation.operation_id.clone());
         state.order.push_back(operation.operation_id.clone());
         state
@@ -206,18 +214,28 @@ impl Operations {
         operation.state = JobState::Running;
         operation.started_at = Some(now());
         self.store(operation.clone()).await;
-        match self
+        let result = match self
             .engine
             .execute_cancelable_recorded(&prepared, cancel.clone(), &mut operation.command_steps)
             .await
         {
+            Err(stop)
+                if prepared.abort_on_conflict
+                    && (stop.code == "rebase_stopped" || stop.code == "merge_stopped") =>
+            {
+                Err(self.engine.abort_stopped_pull(&prepared, stop).await)
+            }
+            other => other,
+        };
+        match result {
             Ok(outcome) => {
                 operation.state = JobState::Succeeded;
                 operation.exit_code = Some(outcome.exit_code);
                 operation.output_truncated = outcome.output_truncated;
             }
             Err(error) => {
-                operation.state = if error.code == "rebase_stopped" {
+                operation.state = if error.code == "rebase_stopped" || error.code == "merge_stopped"
+                {
                     JobState::Stopped
                 } else if error.code == "canceled" {
                     JobState::Canceled
@@ -274,6 +292,12 @@ impl Operations {
             return Err(AppError::new(
                 "invalid_action",
                 "A target branch is only valid for a switch batch.",
+            ));
+        }
+        if request.pull_mode.is_some() && request.action != "pull" {
+            return Err(AppError::new(
+                "invalid_action",
+                "A pull mode is only valid for a pull batch.",
             ));
         }
         let project = self
@@ -355,13 +379,14 @@ impl Operations {
                             _ => return Err(AppError::new("invalid_head", "Group switching requires an attached, existing source branch. Inspect this repository individually.")),
                         }
                         RepositoryAction::SwitchBranch { status_snapshot_id: status.snapshot_id, local_ref: format!("refs/heads/{target}") }
-                    } else if request.action == "pull" { RepositoryAction::Pull { status_snapshot_id:status.snapshot_id } } else {
+                    } else if request.action == "pull" { RepositoryAction::Pull { status_snapshot_id:status.snapshot_id, mode: request.pull_mode } } else {
                         let remotes = self.engine.list_remotes(&repository_id).await?;
                         let remote = remotes.iter().find(|r|r.default_fetch).ok_or_else(||AppError::new("no_remote", "Choose a remote in the repository screen."))?;
                         RepositoryAction::Fetch {remote_id:remote.id.clone()}
                     };
                     let mut prepared = self.engine.prepare_action(&repository_id,action).await?;
                     if request.action == "fetch" && request.branch_filter.is_some() { prepared.guard_head(status.head); }
+                    prepared.abort_pull_on_conflict();
                     Ok(prepared)
                 }.await;
                 match outcome {
@@ -370,6 +395,9 @@ impl Operations {
                         candidate.destination = plan.destination.clone();
                         if matches!(request.action.as_str(), "switchBranch" | "push") {
                             candidate.summary = Some(plan.summary.clone());
+                        }
+                        if let Some(pull) = plan.pull_preview() {
+                            candidate.summary = Some(crate::git::batch_pull_summary(&pull));
                         }
                         let key = plan.fetch_coalesce_key().unwrap_or(repository_id);
                         alias = aliases.get(&key).copied();
@@ -398,6 +426,7 @@ impl Operations {
             candidates: entries.iter().map(|e| e.candidate.clone()).collect(),
             action: request.action,
             target_branch: request.target_branch,
+            pull_mode: request.pull_mode,
         };
         let mut state = self.state.lock().await;
         state

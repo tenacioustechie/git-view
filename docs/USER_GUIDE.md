@@ -4,7 +4,14 @@ Refresh, Activity, and branch picker coverage reviewed 5 December 2026 against
 the working tree based on `6175614`. Ref navigation and cherry-pick coverage
 was reviewed against `6175614`.
 
-Reviewed 9 October 2026 for version 0.1.0, including the automatic packaging and
+Reviewed 12 November 2026 for group **Pull mode** (branch
+`feature/group-pull-modes`, based on `8db9823`), repository **Pull** modes
+(rebase, merge, fast-forward only) on branch `feature/pull-modes` (based on
+`02b6ef1`), and for
+the app-bar **Updates** menu (update availability check) on branch
+`feature/update-check` (based on `1008d83`); previously reviewed 7 November 2026 for pull with untracked-only changes on branch
+`fix/pull-with-untracked-files` (based on `40fb5d3`); previously reviewed 22 October 2026 for version 0.2.0 and the selected-commit local tag
+workflow on source baseline `33a937f`, including the automatic packaging and
 draft-release workflow, configured-upstream group push based on progressive-status
 commit `2edd67c`, and group branch switching at `8c8c3e4`.
 The latest collected native packages
@@ -18,6 +25,7 @@ packages, and platform limitations.
 ## Contents
 
 - [Start the app](#start-the-app)
+- [Check for Git View updates](#check-for-git-view-updates)
 - [Open a repository](#open-a-repository)
 - [Create a group with folder discovery](#create-a-group-with-folder-discovery)
 - [Create and edit project files](#create-and-edit-project-files)
@@ -29,6 +37,7 @@ packages, and platform limitations.
 - [Inspect repository activity](#inspect-repository-activity)
 - [Stage files and commit](#stage-files-and-commit)
 - [Fetch, pull, and push](#fetch-pull-and-push)
+- [Create a tag on a selected commit](#create-a-tag-on-a-selected-commit)
 - [Create and switch branches](#create-and-switch-branches)
 - [Cherry-pick a commit](#cherry-pick-a-commit)
 - [Rebase a branch](#rebase-a-branch)
@@ -105,6 +114,37 @@ The wrappers are local to this checkout and are not installed on PATH. To launch
 from another directory, use the wrapper's full path; relative arguments resolve
 against your terminal's current directory. Rebuild after source changes to avoid
 launching an older release executable.
+
+## Check for Git View updates
+
+**Updates** in the top app bar, beside **Shortcuts**, tells you when a newer
+Git View release is published. It does not download or install anything:
+**Update Git View…** opens the release page in your browser, where you
+download and install the package for your system as you did originally.
+
+- **Automatic checks** are on by default. About five seconds after the app starts,
+  and once a day while it stays open, Git View asks GitHub for the latest
+  published release of `tenacioustechie/git-view`. The request carries only a
+  `Git-View/<version>` user agent; no repository, project, or path information is
+  sent. Draft and pre-release versions are ignored.
+- When a newer version exists, the menu button changes to **Update available**
+  with a dot. Open it to see the new and current versions, the release name and
+  date, and the **Release notes**.
+- **Update Git View…** opens the release page. Quit Git View before running the
+  new installer or replacing **Git View.app**.
+- **Skip this version** removes the highlight for that version only. The update
+  stays visible in the menu, and **Stop skipping** restores the highlight. A
+  later version is highlighted again.
+- **Check for updates** checks immediately, even when automatic checks are off.
+  The menu then says whether you are up to date and when it checked, or why the
+  check failed.
+- Clear **Check automatically** to stop all scheduled checks. Git View then
+  contacts GitHub only when you choose **Check for updates**.
+
+The automatic-check setting and skipped version are saved in the app webview's
+local storage. Failed automatic checks are shown only inside the menu and retried
+at the next scheduled check. The in-app updater that installs and restarts for
+you is planned separately; see [Feature status](FEATURE_STATUS.md).
 
 ## Open a repository
 
@@ -305,18 +345,42 @@ repository or discovery screen.
 
 | Action | Scope |
 | --- | --- |
+| **Pull mode** | **Rebase** (default), **Merge** or **Fast-forward only** for group pulls; shared with the repository **Pull** button |
 | **Pull all (N)** / **Fetch all (N)** | All rows matching the current filters |
 | **Pull selected (N)** / **Fetch selected (N)** | All checked rows, including checked rows hidden by filters |
 | Header checkbox | Select or deselect all currently matching rows |
 
-1. Choose the appropriate fetch or pull action.
-2. Review the fixed candidate list, destinations, and skip reasons.
-3. Choose **Run N eligible**. Each repository is checked again before execution.
+1. For a pull, check **Pull mode**. Then choose the appropriate fetch or pull
+   action.
+2. Review the fixed candidate list, destinations, and skip reasons. A pull
+   preview fetches every eligible repository first, so it can take a few
+   seconds per repository. Each eligible row then shows its plan, for example
+   *Fast-forward to origin/main…* or *Rebase 2 local commit(s) onto origin/main…*.
+3. Choose **Run N eligible**. Each repository is checked again before execution
+   and integrates exactly the upstream commit shown in the preview.
 4. Read **Batch activity** for each result. One failure does not stop other members.
 
-Pull is fast-forward-only and skips dirty repositories, including untracked
-files. It does not automatically stash, rebase, or create a merge commit. Missing
-upstreams and incompatible Git operations also prevent pulling.
+Group pull follows the same rules as [repository pull](#pull-a-repository):
+
+- A repository that is only behind fast-forwards in every mode.
+- When a repository has both local and upstream commits, **Rebase** replays the
+  local commits onto the upstream and **Merge** creates a merge commit.
+  **Fast-forward only** skips that repository in the preview with the reason.
+- A repository that already includes its upstream is skipped as *Nothing to pull*.
+- Repositories with staged, modified or conflicted files, a dirty submodule, a
+  missing upstream or an operation in progress are skipped. Untracked and ignored
+  files are kept; a repository is skipped if one sits at a path the pull would write.
+
+**Conflicts in a group pull.** A group pull never leaves a repository in the
+middle of a rebase or merge. If one stops on conflicts (or on a rebased commit
+that became empty), Git View aborts it immediately. It checks that the branch is
+back at its original commit, and shows the repository as **needs attention**. The
+details name the upstream and the number of conflicted files. Nothing in that
+repository changes, and the backup from the attempted rebase is kept. The other
+repositories still complete. Open that repository and use its **Pull** button to
+resolve the conflicts with full guidance. If the automatic abort cannot be
+confirmed, the result is marked *outcome uncertain*. Open the repository, then
+continue or abort the operation there.
 
 To retry, select failed, skipped, or canceled entries in **Batch activity** and
 choose **Preview retry (N)** after the batch finishes. Fix the reported cause
@@ -654,7 +718,8 @@ focus when a result changes. It is available in Changes, History and Stashes.
 - After a local branch switch, fetch, or fast-forward pull attempts to start Git,
   expand **Git commands** on the operation. The entry shows the command and its
   purpose, recorded outcome, elapsed time, and exit code when available. Branch
-  and remote arguments appear as placeholders. Use the existing operation
+  names, remote arguments, and reviewed upstream commit IDs appear as
+  placeholders. Use the existing operation
   review to identify the selected target.
 
 Times use your device's locale. The drawer reads Git View's existing backend
@@ -764,13 +829,61 @@ hook/external changes are reported for inspection without an automatic rollback.
 
 - **Fetch:** choose a remote in the toolbar selector, choose **Fetch**, review the preview, and run it.
   Fetch updates remote-tracking information without merging into the current branch.
-- **Pull:** choose **Pull**, review the configured upstream, and run it. A badge
-  shows the last-known behind count when nonzero; it can be stale until Fetch. Pull uses
-  the current branch's upstream, which may differ from the toolbar's remote
-  selection. It requires a clean worktree and fast-forward-compatible history.
+- **Pull:** see [Pull a repository](#pull-a-repository) below.
 - **Push:** choose a remote in the toolbar selector, open **Push**, and check **Destination ref**
   (for example, `refs/heads/main`). Optionally select **Set upstream**. Choose
   **Preview push**, inspect the destination, then run the action.
+
+### Pull a repository
+
+**Pull** fetches the current branch's upstream (which may differ from the
+toolbar's remote selection), then shows a review before anything changes. Its
+badge shows the last-known behind count; the review shows the counts after
+fetching.
+
+Pull has three modes. Choose one from the chevron beside **Pull**, or from
+**Pull mode** in the review. The mode you choose becomes the default for the
+**Pull** button; it starts as **Pull with rebase**. Your Git `pull.rebase`,
+`pull.ff` and autostash settings do not change what Git View does.
+
+| Mode | Branch only behind | Branch and upstream have both moved |
+| --- | --- | --- |
+| **Pull with rebase** (default) | Fast-forward | Your local commits are replayed on top of the upstream with new IDs, using the [guided rebase](#rebase-a-branch) safeguards |
+| **Pull with merge** | Fast-forward | A merge commit, `Merge remote-tracking branch 'origin/main'`, joins the two histories |
+| **Pull fast-forward only** | Fast-forward | Stops without changes and suggests rebase or merge |
+
+1. Choose **Pull** (or a mode from its chevron). Git View fetches the upstream
+   remote; this updates remote-tracking refs only.
+2. Read the review: the fetched upstream, how many new and local commits there
+   are, and what will happen. For a rebase, the review lists every local commit
+   that will be replayed. Change **Pull mode** to see a different plan; this
+   fetches and plans again.
+3. Choose **Fast-forward**, **Merge upstream**, or **Rebase onto upstream**.
+   Git View integrates exactly the upstream commit shown in the review. If the
+   upstream moves again before you confirm, the run is refused; pull again.
+
+If there is nothing to pull, the review is replaced by a message saying the
+branch already includes the upstream.
+
+**Conflicts.** A rebase that conflicts stops with the usual rebase guidance:
+resolve the files, **Stage resolution**, then **Continue rebase**, **Skip
+commit** or **Abort rebase** (Abort rebase restores the original branch from its
+backup). A merge that
+conflicts stops with the ordinary merge guidance: resolve and stage, then
+**Continue merge**, or **Abort merge**. Activity shows such a pull as
+`stopped`, not `failed`.
+
+**What blocks a pull.** Staged, modified or conflicted files, a dirty submodule,
+an operation in progress, a detached HEAD, or a branch without one
+remote-tracking upstream. Untracked and ignored files do not block it, unless
+one sits at a path the pull would write. Then the review is refused and names
+the file; move it and pull again. Pull with rebase also has the guided rebase's
+limits: at most 100 local commits, no merge commits among them, and no shallow
+clone. When one of those applies, the message suggests **Pull with merge**.
+
+Pull never stashes, never pushes, and never force-updates anything. Group
+**Pull all** and **Pull selected** use the same modes; see
+[Check and update a group](#check-and-update-a-group).
 
 The repository Push form is a normal single-repository push. Groups also offer
 **Push group upstreams**, described above. There is no force-push control.
@@ -779,6 +892,42 @@ conservatively marked uncertain; inspect the remote before retrying because a
 connection or hook failure does not prove the remote was unchanged. Network
 operations use the installed Git's credential helpers and SSH configuration;
 remote-service authentication still needs verification in your own environment.
+
+## Create a tag on a selected commit
+
+Git View can create one annotated local tag on any commit you explicitly select,
+including a root or merge commit. Ordinary staged, unstaged, untracked, and
+submodule changes are allowed because this action does not change the index or
+working files. Finish any merge, cherry-pick, rebase, squash review, or other
+repository operation first.
+
+1. Choose **History** and select the exact target commit. If commit details are
+   hidden, choose **Show details**.
+2. Under the commit message, choose **Create tag…**. Check the displayed subject
+   and full commit ID.
+3. Enter a short **Tag name**, such as `v0.2.0` or `release/0.2`, and a nonblank
+   **Annotation**. Enter the short name without `refs/tags/`. Nested names are
+   allowed.
+4. Choose **Preview tag**. Review the full local ref, full target ID and subject,
+   and whether current Git configuration enables tag signing. The preview states
+   that the tag is local only.
+5. Choose **Create local tag**. After success, Git View refreshes the History
+   scopes and commit badges while keeping the commit selected.
+
+Git View creates an annotated tag with the normal Git tagger identity and honors
+`tag.gpgSign` and `tag.forceSignAnnotated`. Configure `user.name` and `user.email`
+before previewing. A configured signing program or key must also work normally.
+The action never forces, moves, deletes, or replaces an existing tag. If the name
+already exists, enter another name. Invalid names, blank annotations, expired or
+changed commit selections, and active operations are blocked before mutation. If
+the commit snapshot expires while the same target remains selected, Git View
+refreshes its details, keeps the form values, and asks you to preview again.
+Failed previews and executions keep the form values for correction; choosing a
+different commit clears them.
+
+Creating the tag does not contact a remote. Existing Git View Push and group Push
+continue to suppress automatic tag following, so use an external Git command or
+another separately reviewed workflow if you later intend to publish the tag.
 
 ## Create and switch branches
 
@@ -1115,11 +1264,18 @@ acceptance remain outstanding.
 | --- | --- |
 | Repository missing from discovery | Check scan depth and warnings; try a smaller root or **Add repositories**. Nested checkouts and skipped folders may need explicit selection. |
 | Project member unavailable | Use **Locate**, save the corrected path, or check filesystem access. Removing it only changes project membership. |
-| Pull skipped as dirty | Review staged, unstaged, untracked, and conflicted files. Commit or otherwise resolve them before previewing another pull. |
-| Missing upstream or non-fast-forward pull | Inspect branch/upstream state. Configure the intended upstream or reconcile history explicitly with Git; pull does not do this automatically. |
+| Pull skipped as dirty | Review staged, unstaged, and conflicted files and dirty submodules. Commit or otherwise resolve them before previewing another pull. Untracked files alone do not cause this skip. |
+| Pull stopped: incoming commits would overwrite untracked files | The incoming commits add a file at the path of an untracked file (on macOS and Windows, also when only letter case differs). Nothing was changed. The message names up to five of the files (repository **Activity** shows Git's full output). Move, rename, or delete them, then preview Pull again. |
+| Missing upstream | Configure the intended upstream with Git, for example by pushing with **Set upstream**, then pull again. |
+| Pull fast-forward only says the branch has diverged | Choose **Pull with rebase** or **Pull with merge** from the chevron beside **Pull**, or change the group **Pull mode**. |
+| A group pull shows **needs attention** | That repository's rebase or merge hit conflicts and was aborted; nothing changed. Open the repository and pull it on its own to resolve the conflicts. |
+| Pull refused: a local path would be overwritten | An untracked or ignored file is at a path the incoming commits write. Move or delete it, then pull again. |
+| Pull with rebase is unavailable | The local commits include a merge, exceed 100 commits, or the clone is shallow. Use **Pull with merge** instead. |
 | Preview or history snapshot expired | Refresh, inspect current state, and create a new preview/search. |
 | Hook, signing, identity, or credential failure | Correct the installed Git configuration, then retry. Read the operation error; do not assume the action completed. |
 | Operation canceled or outcome uncertain | Refresh and inspect local/remote state before retrying; cancellation does not undo completed work. |
+| Update check failed | Open **Updates** to read the reason. Check your network or proxy, or wait if GitHub is limiting requests, then choose **Check for updates**. You can always download releases from the project's GitHub Releases page. |
+| **Update Git View…** did not open a browser | The menu shows the error. Make sure a default browser is set, or open the project's GitHub Releases page yourself. |
 | External project edit conflicts with a draft | Save the draft separately with **Save edits as**, or **Reload project** to use the disk version. |
 
 Not yet available: individual-line staging, syntax highlighting, uncommitted-content blame, automatic

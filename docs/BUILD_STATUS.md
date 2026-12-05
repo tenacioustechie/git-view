@@ -1,5 +1,10 @@
 # Build status
 
+The PR integration uses `2410c44` as its main baseline. The historical runs
+below record the source they tested. On the integrated branch, Activity logs
+the reviewed fast-forward command separately from the fetch performed by
+pull preview. Rebase and merge-commit execution remain outside command logging.
+
 ## 2026-12-05: searchable branch selectors
 
 Windows 11 x64 working tree based on `6175614`, including the refresh and
@@ -64,6 +69,306 @@ expected ancestry and fast-forward behavior for later workflow tests.
 Warm and cold repository refresh measurements and native assistive-technology
 acceptance are open. macOS and Linux were not exercised at this working-tree
 revision.
+
+## 2026-11-18: combine message editor kept mounted during refresh (flaky test fix)
+
+Branch `fix/combine-editor-refresh`, based on `eae0e2e`. The test "retains
+combined message after execution failure and reopening the panel" failed once on
+macOS x64 in PR #6 (run 43203066046). Cause: **Combine commits** loads history
+twice on opening (once on mount, again after a status refresh), and each load
+replaced the whole panel, including **Combined commit message**, with the
+loading line. If the second load was slow, the test's edit went to the removed
+editor and the default message came back. In the app, a refresh could likewise
+remove the editor while someone was typing. Making that second `getHistory` call
+300 ms slower reproduced the CI failure exactly. Now only the first load shows
+the loading line; later refreshes keep the editor mounted.
+
+Local checks on macOS (Apple silicon):
+
+- With the same 300 ms delay injected, the original test passes.
+- New `CombineCommits.test.tsx` case: the editor is the same element during a
+  pending refresh, accepts typing, and keeps the text after the refresh and after
+  remounting. It fails without the fix.
+- `pnpm typecheck`, `pnpm lint`: passed. `pnpm test -- --maxWorkers=2`:
+  **241 passed** across 26 files. `git diff --check`: clean.
+
+No user guide change: the guide does not describe the loading line or refresh
+behavior.
+
+## 2026-11-12: 0.3.0 release preparation and publication
+
+Branch `release/0.3.0`, based on `9f79deb` (main after PR #5). The version is
+`0.3.0` in the package, Cargo manifest/lockfile and Tauri configuration;
+`node scripts/ci-release.mjs check` validated all four sources and all **18**
+release-helper tests passed. No code changed since `9f79deb`, whose hosted
+matrix (run 43142905112) passed on all four platforms. 0.3.0 contains the
+**Updates** menu (PR #3), repository Pull modes (PR #4) and group Pull modes
+(PR #5). The `v0.2.1` draft was never published, so 0.3.0 also carries its
+untracked-only pull fix.
+
+PR #6 hosted run 43203066046: Linux, Windows and macOS arm64 passed; macOS x64
+failed once in the frontend test "retains combined message after execution
+failure and reopening the panel" (`RepositoryView.test.tsx` got the default
+merge message instead of the retained one), then passed on rerun of the failed
+job. The change only touched version fields and docs, so this is treated as an
+intermittent test; it is not yet fixed. PR #6 merged as `8c2290d`.
+
+Tag `v0.3.0` (annotated, on `8c2290d`), hosted run 43208639698: all four
+**Test and package** jobs and **Create reviewed-release draft** succeeded. The
+draft carried the macOS arm64/x64 DMGs, Windows x64 setup EXE, Linux x64
+AppImage and DEB, four per-platform manifests and `SHA256SUMS.txt`. Release notes
+(new features, the 0.2.1 fix, install/signing notes and testing limits) were
+written and the release was published as **Latest** on 17 November 2026. The
+downloaded packages were not GUI- or installer-tested on each OS; the new pull
+modes were exercised natively on macOS only. The unpublished `v0.2.1` draft
+release was deleted on 18 November 2026; its tag is kept, and its fix ships in
+0.3.0.
+
+## 2026-11-12: group pull modes with automatic conflict abort
+
+Branch `feature/group-pull-modes`, based on `8db9823` (uncommitted working tree
+at the time of these checks). The group dashboard gets a **Pull mode** selector,
+shared with the repository Pull default. `BatchRequest.pullMode` plans each
+member as a strategy pull: preview fetches, and each row shows a per-member
+summary. A member whose rebase or merge stops is aborted to its verified original
+commit and reported as `pull_conflicts_aborted` ("needs attention").
+
+Local checks on macOS (Apple silicon), Git 2.51.2:
+
+- `cargo test --locked`: all suites passed. The new `tests/group_pull_modes.rs`
+  has **4 tests**, each with hostile user `pull.rebase`, `pull.ff=only` and
+  autostash settings:
+  - rebase mode: behind fast-forwards, diverged rebases, the conflicting member
+    is aborted with HEAD, files, index and backup ref verified, dirty is skipped
+    unchanged, and up-to-date is skipped as "Nothing to pull";
+  - merge mode: diverged gets a two-parent merge, and the conflicting member is
+    aborted with no `MERGE_HEAD`;
+  - fast-forward-only mode: diverged members are skipped at preview with the
+    rebase/merge suggestion;
+  - `pullMode` is rejected for non-pull batches.
+
+  Existing batch tests pass with `pull_mode: None`.
+- `cargo clippy --all-targets --features native-smoke -- -D warnings` and
+  `cargo fmt --check`: passed.
+- `pnpm test`: **240 passed**. This includes a new GroupView test (shared saved
+  mode, request `pullMode`, preview heading and summaries, and the
+  **needs attention** state in Batch activity) and the updated pull request
+  expectation. `pnpm typecheck` and `pnpm lint`: passed.
+- Native smoke (`VITE_NATIVE_SMOKE=1 pnpm build`, then
+  `cargo build --locked --features native-smoke,tauri/custom-protocol`, then
+  `python3 scripts/native-smoke.py`): **passed, 67 checks**. The group check
+  now asserts that Pull all with the default rebase fast-forwards Clean, rebases
+  Diverged (1 ahead, 0 behind its upstream), and skips Dirty unchanged. It
+  previously expected Diverged to fail.
+
+Not verified: Windows and Linux native smoke, real remote services, conflict
+abort timing with many slow members, and hosted CI for this branch. Preview
+fetches members one at a time.
+
+## 2026-11-12: single-repository pull modes (rebase default, merge, fast-forward only)
+
+Branch `feature/pull-modes`, based on `02b6ef1` (uncommitted working tree at
+the time of these checks). Repository **Pull** now fetches during preview, shows
+a review with the fetched counts and a **Pull mode** selector, then integrates
+the pinned upstream commit by fast-forward, guided rebase (default) or merge.
+Group pull is unchanged (fast-forward only). Design and safety rules are in
+[Git behavior](GIT_ENGINE.md#single-repository-pull-modes).
+
+Local checks on macOS (Apple silicon), Git 2.51.2:
+
+- `cargo test --locked`: all suites passed. The new `tests/git_pull_modes.rs`
+  has **9 tests**:
+  - behind-only fast-forward in all three modes, fetched during preview, keeping
+    untracked and ignored files;
+  - nothing to pull, and divergence refused in fast-forward-only mode;
+  - diverged rebase: linear result, backup ref, journal cleared, while user
+    `pull.rebase`, `pull.ff=only`, autostash and `mergeOptions=--squash`
+    settings are present;
+  - diverged merge commit and its message;
+  - rebase conflict stop then Continue with ignored files present;
+  - rebase conflict Abort restoring the original HEAD;
+  - merge conflict reported as `merge_stopped`, then Abort merge;
+  - untracked and ignored files at an incoming path refused before any change;
+  - tracked edits blocking, and an upstream moved after preview refused at
+    execution.
+
+  The existing batch pull, rebase and merge suites pass unchanged.
+- `cargo clippy --all-targets --features native-smoke -- -D warnings` and
+  `cargo fmt --check`: passed.
+- `pnpm test`: **239 passed**, including the 4 new `PullModes` tests (default
+  rebase, saved default from the options menu, re-plan from the review selector,
+  and the blocked-divergence message) and a `pullMode` preference decode test.
+  `pnpm typecheck` and `pnpm lint`: passed.
+- Visual check: the Vite UI at 800×580 in Chromium with a stubbed backend. The
+  Pull split button, options menu and review dialog fit.
+
+Hosted CI for PR #4 (Actions run 43136538798 at `eaab92a`) passed on macOS
+arm64, macOS x64, Windows x64 and Linux x64. The earlier run 43133914697 failed
+only on Windows, in the unrelated `Stashes.test.tsx` failed-Apply test. That test
+asserted a reload count before an effect-driven reload. `eaab92a` makes it wait.
+The PR merged as `8db9823`.
+
+Not verified: native smoke coverage, Windows and Linux native runs, real remote
+services, and case-insensitive path-collision behaviour for the new modes.
+
+## 2026-11-12: update availability check (stage A)
+
+Branch `feature/update-check`, based on `1008d83` (uncommitted working tree at
+the time of these checks). Adds an app-bar **Updates** menu: automatic checks
+(default on, at startup + 5 s and daily), manual check, per-version skip, and
+**Update Git View…**, which opens the validated GitHub release page through
+`tauri-plugin-opener`. The backend (`src-tauri/src/updates.rs`) requests
+`releases/latest` with a 20 s timeout and 1 MB response cap, ignores drafts and
+pre-releases, compares semantic versions, and only opens the release URL from the
+last successful check. Native smoke builds never check.
+
+New dependencies, chosen so no existing locked crate version changed (tauri
+stays 2.11.5, wry 0.55.1): `reqwest` 0.13 (rustls without the default
+`aws-lc-rs` provider, http2, system proxy), `rustls` 0.23 with `ring`, `semver` 1,
+and `tauri-plugin-opener` pinned `~2.5.3` (2.7.x requires a newer tauri).
+
+Local checks on macOS (Apple silicon) against this working tree:
+
+- `pnpm typecheck`, `pnpm lint`, `pnpm build`: passed.
+- `pnpm test`: **234 tests passed** in 25 files, including 5 new `UpdatesMenu`
+  tests (startup delay, daily interval, highlight, skip/unskip persistence,
+  automatic off, manual up-to-date/error reporting, browser-open failure).
+- `cargo fmt --check` and `cargo clippy --all-targets --features native-smoke
+  -- -D warnings`: passed.
+- `cargo test --locked`: all suites passed; 6 new `updates` unit tests (version
+  ordering, draft/prerelease handling, tag and URL validation, payload parsing,
+  note truncation, open-URL gating). One new ignored test,
+  `updates::tests::live_latest_release_check`, passed when run explicitly with
+  `-- --ignored`; it reached GitHub and found the published 0.2.0 release.
+
+- `scripts/macos-build.sh --skip-deps`: built an unsigned `Git View.app` from
+  this working tree; it launched. Interacting with the native window was not
+  automated (no Accessibility permission), so the in-app live check and browser
+  hand-off were not observed in the packaged app.
+- Visual check: Vite UI at 800×580 in Chromium with a stubbed Tauri backend
+  returning an available update; the **Update available** button, menu, release
+  notes and checkbox fit without overlap.
+
+Hosted CI for PR #3 at `02b6ef1` (Actions run 43125099580) passed on macOS
+arm64, macOS x64, Windows x64 and Linux x64, including the new rustls/ring TLS
+build on Windows. The PR merged as `114a23f`.
+
+Not verified: live checks on Windows and Linux, proxy environments, and the
+browser hand-off on Windows/Linux.
+
+## 2026-11-07: pull allowed with untracked-only changes; 0.2.1 release preparation
+
+The version is `0.2.1` in the package, Cargo manifest/lockfile and Tauri
+configuration; `node scripts/ci-release.mjs check` validated all four sources and
+all **18** release-helper tests passed. The hosted matrix and tag-triggered
+draft release for `v0.2.1` are the release build evidence; their results are not
+recorded here.
+
+Branch `fix/pull-with-untracked-files`, based on `40fb5d3` (uncommitted working
+tree at the time of these checks). Pull previously refused any repository whose
+status was dirty, including one whose only changes were untracked files. The
+single-repository and group Pull eligibility check now blocks only staged,
+unstaged or conflicted entries and dirty submodules. `RepositoryStatus.dirty`,
+the status summary, the Dirty filter and every other clean-state action are
+unchanged. Git's fast-forward already refuses to overwrite an untracked path; that
+failure is now reported as `untracked_would_be_overwritten` with up to five
+paths parsed from Git's unredacted stderr (English Git messages only; other
+locales fall back to `git_failed`). The group hint and all affected guides and
+specifications were updated.
+
+Manual Git 2.51.2 probes in disposable repositories using the app's pull flags
+confirmed: an unrelated untracked file is kept through a fast-forward; a
+colliding untracked file, including a case-only variant on macOS, aborts the
+pull with HEAD and contents unchanged. They also confirmed an existing,
+unchanged limitation: pull overwrites an ignored file at an incoming path, and
+`git pull` rejects `--no-overwrite-ignore`.
+
+Local checks on macOS against this working tree:
+
+- `cargo test --manifest-path src-tauri/Cargo.toml --locked`: **205 active tests
+  passed**, two explicit measurements ignored. New cases: untracked-only pull
+  fast-forwards and keeps files (including nested), colliding untracked file is
+  refused with the new code and unchanged HEAD/bytes, staged/modified/staged-deletion
+  still block, a group pull runs an untracked-only member, fails a colliding one
+  and skips a modified one, plus three parser unit tests. `pull_policy_dirty_and_stale`
+  now expects an untracked-only repository to be eligible and a modified one to be
+  blocked.
+- `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings`
+  and `cargo fmt -- --check`: passed. The `native-smoke` feature Clippy variant
+  was not rerun.
+- `pnpm test`: **229 passed** across 24 files; `pnpm lint` and `pnpm build`: passed.
+- Not run: native smoke, packaged builds, and Windows/Linux. Windows
+  case-insensitive collision behaviour is documented from Git's behaviour, not
+  verified on Windows here.
+
+## 2026-10-22: selected-commit annotated tag implementation and 0.2.0 release preparation
+
+The 0.2.0 release candidate based on source `33a937f` adds reviewed creation of one annotated
+local tag at the exact commit selected in History. The renderer sends a
+commit-detail snapshot and full object ID, shows the short name, full local ref,
+subject, configured signing state and local-only scope, and retains input after a
+rejected plan or operation. Success refreshes refs/history, keeps the commit
+selected and clears the completed draft.
+
+The backend validates the snapshot/OID pair, short ref name, bounded nonblank
+annotation, tagger identity, configured signing, idle Git state and absent tag at
+planning. It rechecks relevant state under the shared repository lock, invokes
+`git --no-replace-objects tag --annotate --file=- -- <name> <oid>` without force,
+and verifies the annotated object, peeled target, HEAD, index and working-file
+observation afterward. Existing Push paths still suppress automatic tag
+following.
+
+The release version is `0.2.0` in the package, Cargo manifest/lockfile and Tauri
+configuration. Local release-smoke and artifact-collection helpers now read that
+version from `package.json` instead of retaining a version-specific filename or
+CLI assertion.
+
+Final local checks against this working tree:
+
+- `pnpm test`: **229 passed** across 24 files.
+- `pnpm build` and `pnpm lint`: passed.
+- `node scripts/ci-release.mjs check` validated all four `0.2.0` version
+  sources; all **18** release-helper tests passed.
+- `cargo test --manifest-path src-tauri/Cargo.toml --locked`: **198 active tests
+  passed**, two explicit measurements ignored.
+- Strict all-target Clippy passed both normally and with
+  `--features native-smoke,tauri/custom-protocol`; `cargo fmt --manifest-path
+  src-tauri/Cargo.toml -- --check` also passed.
+- Focused backend cases prove an annotated nested-name tag at a non-HEAD commit,
+  annotation/tagger metadata, exact peeling, configured-signing preview, unchanged
+  HEAD and staged/unstaged/untracked bytes, duplicate/invalid-name refusal, blank
+  annotation refusal, snapshot/OID mismatch refusal and active-operation blocking.
+  Focused renderer cases cover exact action fields, full-target and local/signing
+  preview language, cancel/retry retention, expired-token refresh without draft
+  loss, success refresh, draft clearing and retained selected-row highlight.
+
+No native desktop smoke, Windows run, signed-tag execution, package build or
+installer check has been run for this 0.2.0 source. The previously
+collected packages do not contain it. Broader edge/platform acceptance remains
+listed in [Create tag design](TAG_DESIGN.md).
+
+## 2026-10-15: complete hosted matrix; Windows loader and Git 2.56 fixed
+
+Hosted run [38637478186](https://github.com/tenacioustechie/git-view/actions/runs/38637478186)
+passes every check, test, package smoke and artifact-upload step at source
+`61756141562f1b2c33b33cb68e0d2c7fcd4520bc` on Windows x64, macOS arm64,
+macOS x64 and Linux x64. Because this was a `main` push rather than a version
+tag, the guarded draft-release job was correctly skipped.
+
+The Windows library harness now contains the Common Controls v6 manifest and
+runs its tests instead of exiting with `STATUS_ENTRYPOINT_NOT_FOUND`. The first
+hosted run after that correction revealed a second compatibility issue in Git
+for Windows 2.56: `GIT_CONFIG_GLOBAL=NUL` and `GIT_CONFIG_SYSTEM=NUL` were
+rejected as invalid paths. Product subprocess isolation and every direct Git
+test/native helper now use Git for Windows' portable `/dev/null` path. The final
+hosted job passes the full Rust suite, strict Clippy with `native-smoke`, the
+Windows NSIS build, release CLI smoke checks and normalized artifact upload.
+
+Windows 11 checkpoint `0bf6545` separately passed all **226 frontend tests**,
+**187 active Rust tests** (two explicit measurements ignored), formatting and
+Clippy, and **67 native desktop checks**, then built and smoke-checked the
+3,104,891-byte unsigned NSIS installer. The hosted Git 2.56 compatibility
+change is source-only and the final hosted matrix provides its package evidence.
 
 ## 2026-10-11: hosted package matrix and Windows loader diagnosis
 

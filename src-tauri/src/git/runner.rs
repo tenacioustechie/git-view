@@ -24,6 +24,7 @@ pub(crate) enum RecordedCommand {
     SwitchBranch,
     Fetch,
     FastForwardPull,
+    FastForwardMerge,
 }
 
 impl RecordedCommand {
@@ -47,6 +48,9 @@ impl RecordedCommand {
                     | "switch"
                     | "fetch"
                     | "pull"
+                    | "merge"
+                    | "merge.directoryRenames=false"
+                    | "submodule.recurse=false"
                     | "--no-guess"
                     | "--no-recurse-submodules"
                     | "--no-overwrite-ignore"
@@ -66,6 +70,7 @@ impl RecordedCommand {
             Self::SwitchBranch => &["<local branch>"],
             Self::Fetch => &["<remote>"],
             Self::FastForwardPull => &["<remote>", "<upstream branch ref>"],
+            Self::FastForwardMerge => &["<upstream commit>"],
         };
         arguments.extend(command_arguments.enumerate().map(|(index, _)| {
             labels

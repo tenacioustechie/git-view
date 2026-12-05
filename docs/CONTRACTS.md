@@ -167,9 +167,10 @@ type RepositoryAction =
   | { kind: 'stageHunk' | 'unstageHunk'; diffSnapshotId: SnapshotId; fileId: FileId; hunkId: string }
   | { kind: 'commit'; statusSnapshotId: SnapshotId; message: string }
   | { kind: 'fetch'; remoteId: string }
-  | { kind: 'pull'; statusSnapshotId: SnapshotId }
+  | { kind: 'pull'; statusSnapshotId: SnapshotId; mode?: 'rebase' | 'merge' | 'fastForward' }
   | { kind: 'push'; statusSnapshotId: SnapshotId; remoteId: string; destinationRef: string; setUpstream: boolean }
   | { kind: 'createBranch'; statusSnapshotId: SnapshotId; name: string; startOid: Oid; switchAfterCreate: boolean }
+  | { kind: 'createTag'; commitSnapshotId: SnapshotId; targetOid: Oid; name: string; message: string }
   | { kind: 'switchBranch'; statusSnapshotId: SnapshotId; localRef: string }
   | { kind: 'checkoutRemoteBranch'; statusSnapshotId: SnapshotId; remoteId: string; sourceRef: string; name: string }
   | { kind: 'merge' | 'squashMerge'; statusSnapshotId: SnapshotId; sourceRef: string }
@@ -186,7 +187,9 @@ type RepositoryAction =
 type RepositoryActionPlan =
   | { kind: 'eligible'; planId: string; expiresAt: string; summary: string; destination: string | null;
       rebasePreview?: { branch: string; originalHead: Oid; ontoRef: string; ontoOid: Oid;
-        baseOid: Oid; commits: { oid: Oid; subject: string }[] } }
+        baseOid: Oid; commits: { oid: Oid; subject: string }[] };
+      tagPreview?: { name: string; fullRef: string; targetOid: Oid; subject: string;
+        annotated: true; signing: 'configured' | 'unsigned' } }
   | { kind: 'blocked'; reason: string; error: AppError | null };
 
 interface DiffHunk {
@@ -379,11 +382,32 @@ mutation controls. The backup and per-worktree record remain internal backend
 state. The [rebase design](REBASE_DESIGN.md) records the scope and recovery gate.
 Capability flags are explanatory; execution always revalidates the plan.
 
+`createTag` binds a backend-issued commit-detail snapshot and its exact full
+`targetOid`; it has no status snapshot because unrelated working-file edits do
+not invalidate the target. Planning validates the short name as
+`refs/tags/<name>`, requires a nonblank bounded annotation and tagger identity,
+checks configured signing and requires the destination ref to be absent. The
+eligible `tagPreview` shows the full ref, full selected commit ID and subject,
+annotated form, and configured/unsigned signing state. Execution repeats the
+snapshot, target, operation-state, configuration and missing-ref checks under the
+shared repository lock. It never replaces a ref or publishes the tag.
+
 `plan_repository_action` receives the discriminated action and repository ID and creates a backend-held plan, expiring after five minutes. Record resolved refs/destinations and required HEAD/index/status observations in that plan. `run_repository_action(planId)` revalidates and executes it; submitting a plan twice returns the existing operation. Simple file actions can plan and run from one UI gesture; remote/branch/merge actions show the resolved target where required. M2 adds normal merge, merge continue/abort, and squash-merge variants; return an unsupported error until implemented. No arbitrary argv variant.
 
 Use backend-held preflight tokens for branch/remote operations. Index and worktree observations can race with outside clients; the UI must never promise total exclusion. Report Git's final outcome and refresh. A hook may legitimately alter content during commit.
 
-`plan_batch` accepts project ID/revision, candidate member IDs, action (`fetch`, `pull`, `push` or `switchBranch`), and optional exact current-branch filter. `switchBranch` requires `targetBranch`, one literal existing local branch name (not a full ref or revision expression); other actions reject a supplied target. The backend owns eligibility and returns a plan ID plus all candidate rows with eligible/skipped reason and displayed destination. Switch plans echo `targetBranch`, and eligible candidates include a `summary` with reviewed source and target commits. The plan retains resolved repository identities and preconditions for five minutes; execution still revalidates. Replan after expiry or project edits. Do not make the renderer the sole source of eligibility.
+`plan_batch` accepts project ID/revision, candidate member IDs, action (`fetch`, `pull`, `push` or `switchBranch`), optional exact current-branch filter, and for `pull` an optional `pullMode` (`rebase`, `merge`, `fastForward`; rejected for other actions and echoed on the plan). With `pullMode`, eligible pull candidates carry a one-line `summary` of their strategy, and a member whose rebase or merge stops is aborted and fails with `pull_conflicts_aborted` (or `outcome_uncertain` if the abort cannot be confirmed). `switchBranch` requires `targetBranch`, one literal existing local branch name (not a full ref or revision expression); other actions reject a supplied target. The backend owns eligibility and returns a plan ID plus all candidate rows with eligible/skipped reason and displayed destination. Switch plans echo `targetBranch`, and eligible candidates include a `summary` with reviewed source and target commits. The plan retains resolved repository identities and preconditions for five minutes; execution still revalidates. Replan after expiry or project edits. Do not make the renderer the sole source of eligibility.
+
+A `pull` with `mode` fetches the upstream remote while planning and returns
+`pullPreview` (`mode`, the `strategy` that will run, `branch`, `headOid`,
+`upstreamRef`, `upstreamOid`, `remote`, `incoming`, `local`, `fetchedAt`). A rebase
+strategy also returns `rebasePreview`. Blocked codes include `already_up_to_date`,
+`diverged` (fast-forward-only), `local_path_collision` and `rebase_unavailable`.
+A conflicting merge-strategy pull fails with `merge_stopped` and the operation state
+`stopped`, as `rebase_stopped` does. Without `mode`, pull keeps the original batch
+semantics below.
+
+Pull (single-repository and batch) rejects or skips a repository with `dirty` only for staged, unstaged or conflicted entries or a dirty submodule; untracked-only worktrees remain eligible while `RepositoryStatus.dirty` stays `true`. When Git refuses a fast-forward because an incoming path would overwrite an untracked file, the operation fails with `untracked_would_be_overwritten`, a message naming up to five paths, and Git's redacted output in `details`; HEAD and the files are unchanged. A translated Git message falls back to `git_failed`.
 
 B3 `push` accepts no renderer-provided remote/ref. It resolves exactly one
 `branch.<name>.remote` and `branch.<name>.merge` on an attached existing branch

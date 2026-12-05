@@ -97,9 +97,10 @@ export type RepositoryAction =
   | { kind: 'stageHunk' | 'unstageHunk'; diffSnapshotId: SnapshotId; fileId: FileId; hunkId: string }
   | { kind: 'commit'; statusSnapshotId: SnapshotId; message: string }
   | { kind: 'fetch'; remoteId: string }
-  | { kind: 'pull'; statusSnapshotId: SnapshotId }
+  | { kind: 'pull'; statusSnapshotId: SnapshotId; mode?: PullMode }
   | { kind: 'push'; statusSnapshotId: SnapshotId; remoteId: string; destinationRef: string; setUpstream: boolean }
   | { kind: 'createBranch'; statusSnapshotId: SnapshotId; name: string; startOid: Oid; switchAfterCreate: boolean }
+  | { kind: 'createTag'; commitSnapshotId: SnapshotId; targetOid: Oid; name: string; message: string }
   | { kind: 'switchBranch'; statusSnapshotId: SnapshotId; localRef: string }
   | { kind: 'checkoutRemoteBranch'; statusSnapshotId: SnapshotId; remoteId: string; sourceRef: string; name: string }
   | { kind: 'merge' | 'squashMerge'; statusSnapshotId: SnapshotId; sourceRef: string }
@@ -116,7 +117,7 @@ export type RepositoryAction =
   | { kind: 'recoverCombine'; statusSnapshotId: SnapshotId; recoveryId: string };
 
 export type RepositoryActionPlan =
-  | { kind: 'eligible'; planId: string; expiresAt: string; summary: string; destination: string | null; rebasePreview?: { branch: string; originalHead: Oid; ontoRef: string; ontoOid: Oid; baseOid: Oid; commits: { oid: Oid; subject: string }[] } }
+  | { kind: 'eligible'; planId: string; expiresAt: string; summary: string; destination: string | null; rebasePreview?: { branch: string; originalHead: Oid; ontoRef: string; ontoOid: Oid; baseOid: Oid; commits: { oid: Oid; subject: string }[] }; tagPreview?: { name: string; fullRef: string; targetOid: Oid; subject: string; annotated: true; signing: 'configured' | 'unsigned' }; pullPreview?: PullPreview }
   | { kind: 'blocked'; reason: string; error: AppError | null };
 
 export interface DiffHunk {
@@ -192,9 +193,9 @@ export interface ProjectContent { version: 1; name: string; repositories: { path
 export interface ProjectStatusScan { scanId: string; state: 'running' | 'complete' | 'canceled' | 'failed'; pendingMemberIds: string[]; error: string | null }
 export interface Project { projectId: string; revision: string; displayPath: string; name: string; content: ProjectContent; members: RepositoryRow[]; stale: boolean; error: AppError | null; statusScan?: ProjectStatusScan | null }
 export type BatchAction = 'fetch' | 'pull' | 'push' | 'switchBranch';
-export interface BatchRequest { projectId: string; revision: string; memberIds: string[]; action: BatchAction; branchFilter: string | null; targetBranch?: string | null }
+export interface BatchRequest { projectId: string; revision: string; memberIds: string[]; action: BatchAction; branchFilter: string | null; targetBranch?: string | null; pullMode?: PullMode }
 export interface BatchCandidate { memberId: string; repositoryId: string | null; label: string; eligible: boolean; reason: string | null; destination: string | null; summary?: string | null }
-export interface BatchPlan { planId: string; expiresAt: string; candidates: BatchCandidate[]; action: BatchAction; targetBranch?: string | null }
+export interface BatchPlan { planId: string; expiresAt: string; candidates: BatchCandidate[]; action: BatchAction; targetBranch?: string | null; pullMode?: PullMode }
 export interface Batch { batchId: string; operationIds: string[] }
 export interface LaunchRequest { requestId: string; kind: 'repository' | 'project' | 'welcome' | 'discovery'; path: string | null; error: AppError | null; scanDepth?: number | null }
 export interface DiscoveryCandidate { repositoryId: string; displayPath: string; label: string }
@@ -202,3 +203,32 @@ export interface DiscoveryIssue { path: string; reason: string }
 export interface DiscoveryResult { rootPath: string; depth: number; candidates: DiscoveryCandidate[]; issues: DiscoveryIssue[]; truncated: boolean; visitedDirectories: number }
 export interface DiffRequest { repositoryId: string; snapshotId: string; fileId: string; context: 'staged' | 'unstaged' | 'commit' }
 export interface RewriteRecord { recoveryId: string; phase: string; branch: string; originalHead: string; replacementHead: string | null; baseOid: string; treeOid: string; backupRef: string; replacementRef: string | null; commitOids: string[]; message: string; createdAt: string; error: string | null; canRecover: boolean }
+
+export interface UpdateCheck {
+  currentVersion: string;
+  /** Null when no published release exists yet. */
+  latestVersion: string | null;
+  available: boolean;
+  releaseName: string | null;
+  releaseUrl: string | null;
+  publishedAt: string | null;
+  notes: string | null;
+  notesTruncated: boolean;
+  checkedAt: string;
+}
+
+/** How a single-repository pull integrates a diverged upstream; a branch that is only behind always fast-forwards. */
+export type PullMode = 'rebase' | 'merge' | 'fastForward';
+export interface PullPreview {
+  mode: PullMode;
+  /** What will actually run. */
+  strategy: PullMode;
+  branch: string;
+  headOid: Oid;
+  upstreamRef: string;
+  upstreamOid: Oid;
+  remote: string;
+  incoming: number;
+  local: number;
+  fetchedAt: string;
+}

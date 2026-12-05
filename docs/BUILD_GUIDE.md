@@ -1,6 +1,7 @@
 # Build and installation guide
 
-Reviewed 11 October 2026 for Git View 0.1.0. The project pins Node 22,
+Reviewed 12 November 2026 for Git View 0.3.0 source (version bump only; build
+steps unchanged since the 0.2.1 review). The project pins Node 22,
 pnpm 9.12.0, and Rust 1.98.1. The current tested release packages were built
 from source checkpoint `d9af4e6`; exact results and checksums are retained in
 [Build status](BUILD_STATUS.md) and `artifacts/manifest.json`.
@@ -226,7 +227,7 @@ pnpm.cmd tauri build --bundles nsis
 The installer is written below:
 
 ```text
-src-tauri\target\release\bundle\nsis\Git View_0.1.0_x64-setup.exe
+src-tauri\target\release\bundle\nsis\Git View_0.3.0_x64-setup.exe
 ```
 
 When the helper is given `-Check`, it checks the release CLI and launches the
@@ -328,9 +329,9 @@ For each operating system, the workflow:
 9. Runs Rust formatting, strict all-target Clippy with the native-smoke feature,
    and the locked Rust test suite.
    If Windows cannot load the Rust library-test executable, the job captures its
-   PE headers, imports, resolved direct DLL versions, embedded manifest, and a
-   direct loader probe as `git-view-windows-loader-diagnostics`, then remains
-   failed.
+   exact Cargo test log, PE headers, imports, resolved direct DLL versions,
+   embedded manifest, and a direct loader probe as
+   `git-view-windows-loader-diagnostics`, then remains failed.
 10. Builds one package set for that matrix entry: arm64 or x64 DMG, x64 NSIS,
     or x64 DEB and AppImage. macOS packages use ad-hoc signing; packages are not
     notarized. Windows and Linux packages are unsigned.
@@ -376,6 +377,15 @@ overwrite an existing release. The generated notes call out unsigned packages,
 platform limits, and the need for downloaded-package acceptance before a person
 publishes the draft. Pull requests, `main` pushes, and manual runs cannot create
 a release and do not receive `contents: write` permission.
+
+Publishing the draft is also what makes a version visible to the app's
+**Updates** menu: installed copies ask GitHub for the latest *published*,
+non-prerelease release (`/repos/tenacioustechie/git-view/releases/latest`) and
+compare its `v<version>` tag with their own version. Drafts and pre-releases are
+never offered. Publish only after downloaded-package acceptance; once published,
+installed apps with automatic checks on will show **Update available** within a
+day. The release `html_url` must stay under
+`https://github.com/tenacioustechie/git-view/releases/` or the app rejects it.
 
 ### What the workflow does not currently do
 
