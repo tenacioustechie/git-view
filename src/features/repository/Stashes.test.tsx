@@ -5,7 +5,7 @@ import type { ChangedFile, CommitDetails, DiffResult, RepositoryOpen, StashList 
 import { fixtures } from '../../test/fixtures';
 import { RepositoryView } from './RepositoryView';
 
-vi.mock('../../api/client', () => ({ errorMessage: (error: unknown) => error instanceof Error ? error.message : String(error), api: Object.fromEntries(['getStatus', 'getChanges', 'listRefs', 'listRemotes', 'getHistory', 'getOperations', 'planAction', 'runAction', 'listRewrites', 'listStashes', 'getStashDetails', 'getDiff'].map(name => [name, vi.fn()])) }));
+vi.mock('../../api/client', () => ({ errorMessage: (error: unknown) => error instanceof Error ? error.message : String(error), api: Object.fromEntries(['getWorkingTree', 'listRefs', 'listRemotes', 'getHistory', 'getOperations', 'planAction', 'runAction', 'listRewrites', 'listStashes', 'getStashDetails', 'getDiff'].map(name => [name, vi.fn()])) }));
 const file: ChangedFile = { fileId: 'opaque-stash-file', displayPath: 'saved.txt', oldDisplayPath: null, changeKind: 'modified', indexStatus: null, worktreeStatus: null, untracked: false, conflicted: false, submodule: false };
 const list: StashList = { snapshotId: 'stash-list-1', entries: [
   { entryId: 'opaque-first', oid: 'same-object-id', message: 'Newer saved changes', createdAt: '2026-09-20', branch: 'main', hasUntracked: true, unavailableReason: null },
@@ -13,12 +13,15 @@ const list: StashList = { snapshotId: 'stash-list-1', entries: [
 ], deleteUnavailableReason: null, recovery: null };
 let repository: RepositoryOpen;
 let sequence = 0;
+let mockStatus: Awaited<ReturnType<typeof api.getWorkingTree>>['status'];
+let mockChanges: Awaited<ReturnType<typeof api.getWorkingTree>>['changes'];
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(api.getWorkingTree).mockImplementation(async () => ({ status: mockStatus, changes: mockChanges }));
   repository = { repositoryId: `stash-${sequence++}`, displayPath: '/fixture/stash', status: { ...fixtures.clean } };
   repository.status.repositoryId = repository.repositoryId;
-  vi.mocked(api.getStatus).mockResolvedValue(repository.status);
-  vi.mocked(api.getChanges).mockResolvedValue({ snapshotId: 'changes', files: [] });
+  mockStatus = repository.status;
+  mockChanges = { snapshotId: 'changes', files: [] };
   vi.mocked(api.listRefs).mockResolvedValue([]);
   vi.mocked(api.listRemotes).mockResolvedValue([]);
   vi.mocked(api.getHistory).mockResolvedValue(fixtures.history);
@@ -47,7 +50,7 @@ async function select(older = false) {
 describe('stash workspace (mocked IPC)', () => {
   it('defaults untracked inclusion off and retains the message after rejected creation while refreshing state', async () => {
     repository.status = { ...repository.status, dirty: true, counts: { staged: 1, unstaged: 1, untracked: 1, conflicted: 0 } };
-    vi.mocked(api.getStatus).mockResolvedValue(repository.status);
+    mockStatus = repository.status;
     vi.mocked(api.planAction).mockResolvedValue({ kind: 'blocked', reason: 'Working files changed; review again', error: null });
     await open();
     expect((screen.getByLabelText('Include untracked files') as HTMLInputElement).checked).toBe(false);
@@ -56,13 +59,13 @@ describe('stash workspace (mocked IPC)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create stash' }));
     await screen.findByText('Working files changed; review again');
     expect(api.planAction).toHaveBeenCalledWith(repository.repositoryId, { kind: 'createStash', statusSnapshotId: repository.status.snapshotId, message: 'Keep create message', includeUntracked: false });
-    expect(api.getStatus).toHaveBeenCalledTimes(2);
+    expect(api.getWorkingTree).toHaveBeenCalledTimes(2);
     expect((screen.getByLabelText('Stash message') as HTMLInputElement).value).toBe('Keep create message');
     expect(api.runAction).not.toHaveBeenCalled();
   });
   it('requires explicit opt-in before an untracked-only stash can be created', async () => {
     repository.status = { ...repository.status, dirty: true, counts: { staged: 0, unstaged: 0, untracked: 1, conflicted: 0 } };
-    vi.mocked(api.getStatus).mockResolvedValue(repository.status);
+    mockStatus = repository.status;
     await open();
     fireEvent.change(screen.getByLabelText('Stash message'), { target: { value: 'Untracked choice' } });
     expect((screen.getByRole('button', { name: 'Create stash' }) as HTMLButtonElement).disabled).toBe(true);
@@ -102,9 +105,9 @@ describe('stash workspace (mocked IPC)', () => {
     const preview = await screen.findByRole('dialog');
     expect(preview.textContent).toContain('Apply retains the saved stash');
     expect(api.planAction).toHaveBeenLastCalledWith(repository.repositoryId, { kind: 'applyStash', statusSnapshotId: repository.status.snapshotId, stashSnapshotId: 'stash-list-1', entryId: 'opaque-first', restoreIndex: false });
-    vi.mocked(api.getStatus).mockResolvedValue({ ...repository.status, dirty: true });
+    mockStatus = { ...repository.status, dirty: true };
     fireEvent.click(within(preview).getByRole('button', { name: 'Run apply stash' }));
-    await waitFor(() => expect(api.getStatus).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(api.getWorkingTree).toHaveBeenCalledTimes(2));
     expect(screen.getByRole('button', { name: /Newer saved changes/ })).toBeTruthy();
     expect(screen.getByLabelText('Selected stash').textContent).toContain('clean destination');
   });
@@ -192,8 +195,8 @@ describe('stash workspace (mocked IPC)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Apply stash' }));
     const preview = await screen.findByRole('dialog');
     vi.mocked(api.runAction).mockResolvedValue({ ...fixtures.failedAction, repositoryId: repository.repositoryId, action: 'applyStash' });
-    vi.mocked(api.getStatus).mockResolvedValue({ ...repository.status, dirty: true, counts: { staged: 0, unstaged: 0, untracked: 0, conflicted: 1 } });
-    vi.mocked(api.getChanges).mockResolvedValue({ snapshotId: 'conflict', files: [{ ...file, conflicted: true, indexStatus: 'U', worktreeStatus: 'U' }] });
+    mockStatus = { ...repository.status, dirty: true, counts: { staged: 0, unstaged: 0, untracked: 0, conflicted: 1 } };
+    mockChanges = { snapshotId: 'conflict', files: [{ ...file, conflicted: true, indexStatus: 'U', worktreeStatus: 'U' }] };
     fireEvent.click(within(preview).getByRole('button', { name: 'Run apply stash' }));
     await screen.findByText('Unresolved index conflicts');
     expect(screen.getByRole('button', { name: /Newer saved changes/ })).toBeTruthy();
@@ -218,8 +221,8 @@ describe('stash workspace (mocked IPC)', () => {
   });
   it('shows generic idle-index conflicts with staging guidance and no false merge/cherry-pick recovery controls', async () => {
     repository.status = { ...repository.status, dirty: true, gitState: 'idle', counts: { staged: 0, unstaged: 0, untracked: 0, conflicted: 1 } };
-    vi.mocked(api.getStatus).mockResolvedValue(repository.status);
-    vi.mocked(api.getChanges).mockResolvedValue({ snapshotId: 'conflict', files: [{ ...file, conflicted: true, indexStatus: 'U', worktreeStatus: 'U' }] });
+    mockStatus = repository.status;
+    mockChanges = { snapshotId: 'conflict', files: [{ ...file, conflicted: true, indexStatus: 'U', worktreeStatus: 'U' }] };
     await open(); await select();
     const notice = screen.getByLabelText('Git operation');
     expect(notice.textContent).toContain('Unresolved index conflicts');

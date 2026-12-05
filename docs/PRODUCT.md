@@ -4,6 +4,11 @@ This document is the product plan, including work not yet implemented. See
 [Feature status](FEATURE_STATUS.md) for the completion inventory and the
 [User guide](USER_GUIDE.md) for current app behavior.
 
+The [Everyday Git roadmap](DAILY_GIT_ROADMAP.md) tracks delivery of repository
+responsiveness, CLI learning and daily Git operations.
+It extends the initial scope below with a reviewed tracked-change discard flow
+for branch switching.
+
 ## Outcome
 
 Git View should make two everyday tasks quick: understand one repository's history and changes, and see which repositories in a project need attention. Opening a repository from a group must preserve the group's filters, selection, and scroll position when returning.

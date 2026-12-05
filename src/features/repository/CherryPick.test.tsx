@@ -5,20 +5,23 @@ import type { ChangedFile, OperationContext, RepositoryOpen } from '../../api/ty
 import { fixtures } from '../../test/fixtures';
 import { RepositoryView } from './RepositoryView';
 
-vi.mock('../../api/client', () => ({ errorMessage: (error: unknown) => error instanceof Error ? error.message : String(error), api: Object.fromEntries(['getStatus', 'getChanges', 'listRefs', 'listRemotes', 'getHistory', 'getCommit', 'getDiff', 'getOperations', 'planAction', 'runAction', 'listRewrites'].map(name => [name, vi.fn()])) }));
+vi.mock('../../api/client', () => ({ errorMessage: (error: unknown) => error instanceof Error ? error.message : String(error), api: Object.fromEntries(['getWorkingTree', 'listRefs', 'listRemotes', 'getHistory', 'getCommit', 'getDiff', 'getOperations', 'planAction', 'runAction', 'listRewrites'].map(name => [name, vi.fn()])) }));
 const sourceOid = 'a'.repeat(40);
 const context: OperationContext = { kind: 'cherryPick', sourceOids: [sourceOid], sourceRef: null, originalHead: 'original-tip', targetBranch: 'main', stopReason: 'conflicts', canContinue: false, canAbort: true, canSkip: false, reason: 'Resolve the index conflicts before continuing.' };
 const file: ChangedFile = { fileId: 'conflict-file', displayPath: 'conflict.txt', oldDisplayPath: null, changeKind: 'unmerged', indexStatus: 'U', worktreeStatus: 'D', untracked: false, conflicted: true, submodule: false };
 let repository: RepositoryOpen;
 let sequence = 0;
+let mockStatus: Awaited<ReturnType<typeof api.getWorkingTree>>['status'];
+let mockChanges: Awaited<ReturnType<typeof api.getWorkingTree>>['changes'];
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(api.getWorkingTree).mockImplementation(async () => ({ status: mockStatus, changes: mockChanges }));
   vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(600);
   vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(600);
   repository = { repositoryId: `cherry-${sequence++}`, displayPath: '/fixture/cherry', status: { ...fixtures.clean } };
   repository.status.repositoryId = repository.repositoryId;
-  vi.mocked(api.getStatus).mockResolvedValue(repository.status);
-  vi.mocked(api.getChanges).mockResolvedValue({ snapshotId: 'changes', files: [] });
+  mockStatus = repository.status;
+  mockChanges = { snapshotId: 'changes', files: [] };
   vi.mocked(api.listRefs).mockResolvedValue([{ fullName: 'refs/heads/source', label: 'source', oid: sourceOid, kind: 'local' }]);
   vi.mocked(api.listRemotes).mockResolvedValue([]);
   vi.mocked(api.getHistory).mockResolvedValue({ snapshotId: 'history', nextCursor: null, commits: [{ ...fixtures.history.commits[0], oid: sourceOid, subject: 'Cherry source', parents: ['source-parent'] }, { ...fixtures.history.commits[0], oid: 'another', subject: 'Another source', parents: ['source-parent'] }] });
@@ -39,8 +42,8 @@ async function selectSource() {
 function stopped(stopReason: OperationContext['stopReason'], files = [file]) {
   const conflicted = files.filter(file => file.conflicted).length;
   repository.status = { ...repository.status, gitState: 'cherryPick', dirty: files.length > 0, counts: { staged: conflicted ? 0 : files.length, unstaged: 0, untracked: 0, conflicted }, operationContext: { ...context, stopReason, canContinue: stopReason === 'ready', canSkip: stopReason === 'empty' } };
-  vi.mocked(api.getStatus).mockResolvedValue(repository.status);
-  vi.mocked(api.getChanges).mockResolvedValue({ snapshotId: 'resolved-changes', files });
+  mockStatus = repository.status;
+  mockChanges = { snapshotId: 'resolved-changes', files };
 }
 
 describe('cherry-pick and operation guidance (mocked IPC)', () => {
@@ -86,7 +89,7 @@ describe('cherry-pick and operation guidance (mocked IPC)', () => {
     expect(notice.textContent).toContain('Editing file content alone does not resolve');
     expect((screen.getByRole('button', { name: 'Continue cherry-pick' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-    await waitFor(() => expect(api.getStatus).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(api.getWorkingTree).toHaveBeenCalledTimes(2));
     expect((screen.getByRole('button', { name: 'Continue cherry-pick' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.queryByRole('button', { name: 'Continue merge' })).toBeNull();
     view.unmount(); render(<RepositoryView repository={repository} />);
@@ -105,7 +108,7 @@ describe('cherry-pick and operation guidance (mocked IPC)', () => {
     stopped('empty', []);
     render(<RepositoryView repository={repository} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
-    await waitFor(() => expect(api.getStatus).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(api.getWorkingTree).toHaveBeenCalledTimes(2));
     expect((screen.getByRole('button', { name: 'Continue cherry-pick' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Skip empty cherry-pick' }));
     const preview = await screen.findByRole('dialog');
@@ -134,7 +137,7 @@ describe('cherry-pick and operation guidance (mocked IPC)', () => {
     const preview = await screen.findByRole('dialog');
     stopped('ready', [{ ...file, conflicted: false, indexStatus: 'M', worktreeStatus: '.' }]);
     fireEvent.click(within(preview).getByRole('button', { name: 'Run cherry-pick' }));
-    await waitFor(() => expect(api.getStatus).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(api.getWorkingTree).toHaveBeenCalledTimes(2));
     expect(screen.getByLabelText('Git operation').textContent).toContain('Cherry-pick in progress');
     expect(screen.getAllByRole('alert').some(node => node.textContent?.includes('hook rejected'))).toBe(true);
     expect((screen.getByLabelText('Commit message') as HTMLTextAreaElement).value).toBe('Keep separate normal draft');
@@ -143,8 +146,8 @@ describe('cherry-pick and operation guidance (mocked IPC)', () => {
   });
   it('shows known ordinary-merge sources with shared file guidance while preserving merge controls', async () => {
     repository.status = { ...repository.status, gitState: 'merge', counts: { staged: 0, unstaged: 0, untracked: 0, conflicted: 1 }, operationContext: { ...context, kind: 'merge', sourceOids: [sourceOid, 'second-merge-source'] } };
-    vi.mocked(api.getStatus).mockResolvedValue(repository.status);
-    vi.mocked(api.getChanges).mockResolvedValue({ snapshotId: 'merge-files', files: [{ ...file, indexStatus: 'A', worktreeStatus: 'A' }] });
+    mockStatus = repository.status;
+    mockChanges = { snapshotId: 'merge-files', files: [{ ...file, indexStatus: 'A', worktreeStatus: 'A' }] };
     render(<RepositoryView repository={repository} />);
     const panel = screen.getByLabelText('Git operation');
     await within(panel).findByText(/add\/add conflict/);
@@ -156,7 +159,7 @@ describe('cherry-pick and operation guidance (mocked IPC)', () => {
   });
   it('offers reviewed app-marker cleanup for a safe interrupted journal even when Git state is other', async () => {
     repository.status = { ...repository.status, gitState: 'other', operationContext: { ...context, stopReason: 'unknown', canContinue: false, canAbort: true, canSkip: false, reason: 'Git marker absent; clean original target allows clearing only the app marker.' } };
-    vi.mocked(api.getStatus).mockResolvedValue(repository.status);
+    mockStatus = repository.status;
     render(<RepositoryView repository={repository} />);
     await screen.findByRole('button', { name: 'Refresh' });
     expect(screen.getByLabelText('Git operation').textContent).toContain(sourceOid);
@@ -170,7 +173,7 @@ describe('cherry-pick and operation guidance (mocked IPC)', () => {
   });
   it.each(['rebase', 'revert', 'merge'] as const)('keeps actual %s labeled correctly and separates a mismatched recorded cherry-pick', async gitState => {
     repository.status = { ...repository.status, gitState, operationContext: { ...context, stopReason: 'unknown', canContinue: false, canAbort: false, canSkip: false, reason: 'Recorded cherry-pick mismatches active Git markers; manual review required.' } };
-    vi.mocked(api.getStatus).mockResolvedValue(repository.status);
+    mockStatus = repository.status;
     render(<RepositoryView repository={repository} />);
     const panel = screen.getByLabelText('Git operation');
     expect(within(panel).getByText(`${gitState[0].toUpperCase()}${gitState.slice(1)} in progress`)).toBeTruthy();
@@ -183,8 +186,8 @@ describe('cherry-pick and operation guidance (mocked IPC)', () => {
   });
   it('blocks staging and normal commits while an unknown recorded cherry-pick mismatches squash state', async () => {
     repository.status = { ...repository.status, gitState: 'squashMerge', counts: { staged: 1, unstaged: 1, untracked: 0, conflicted: 0 }, operationContext: { ...context, stopReason: 'unknown', canContinue: false, canAbort: false, canSkip: false, reason: 'Review inconsistent operation markers.' } };
-    vi.mocked(api.getStatus).mockResolvedValue(repository.status);
-    vi.mocked(api.getChanges).mockResolvedValue({ snapshotId: 'mixed', files: [{ ...file, conflicted: false, indexStatus: 'M', worktreeStatus: 'M' }] });
+    mockStatus = repository.status;
+    mockChanges = { snapshotId: 'mixed', files: [{ ...file, conflicted: false, indexStatus: 'M', worktreeStatus: 'M' }] };
     render(<RepositoryView repository={repository} />);
     expect((await screen.findByRole('button', { name: 'Stage' }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('button', { name: 'Unstage' }) as HTMLButtonElement).disabled).toBe(true);

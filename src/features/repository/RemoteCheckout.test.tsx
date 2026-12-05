@@ -5,17 +5,20 @@ import type { RemoteCheckoutTarget, RepositoryOpen } from '../../api/types';
 import { fixtures } from '../../test/fixtures';
 import { RepositoryView } from './RepositoryView';
 
-vi.mock('../../api/client', () => ({ errorMessage: (error: unknown) => error instanceof Error ? error.message : String(error), api: Object.fromEntries(['getStatus', 'getChanges', 'listRefs', 'listRemotes', 'listRemoteBranches', 'getHistory', 'searchHistory', 'getOperations', 'planAction', 'runAction', 'listRewrites'].map(name => [name, vi.fn()])) }));
+vi.mock('../../api/client', () => ({ errorMessage: (error: unknown) => error instanceof Error ? error.message : String(error), api: Object.fromEntries(['getWorkingTree', 'listRefs', 'listRemotes', 'listRemoteBranches', 'getHistory', 'searchHistory', 'getOperations', 'planAction', 'runAction', 'listRewrites'].map(name => [name, vi.fn()])) }));
 const origin: RemoteCheckoutTarget = { remoteId: 'opaque-origin', remoteName: 'origin', sourceRef: 'refs/remotes/origin/feature/topic', sourceOid: 'a'.repeat(40), upstreamRef: 'refs/heads/feature/topic', suggestedName: 'feature/topic' };
 const other: RemoteCheckoutTarget = { ...origin, remoteId: 'opaque-other', remoteName: 'other', sourceRef: 'refs/custom/other-topic', sourceOid: 'b'.repeat(40) };
 let repository: RepositoryOpen;
 let sequence = 0;
+let mockStatus: Awaited<ReturnType<typeof api.getWorkingTree>>['status'];
+let mockChanges: Awaited<ReturnType<typeof api.getWorkingTree>>['changes'];
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(api.getWorkingTree).mockImplementation(async () => ({ status: mockStatus, changes: mockChanges }));
   repository = { repositoryId: `checkout-${sequence++}`, displayPath: '/fixture/checkout', status: { ...fixtures.clean } };
   repository.status.repositoryId = repository.repositoryId;
-  vi.mocked(api.getStatus).mockResolvedValue(repository.status);
-  vi.mocked(api.getChanges).mockResolvedValue({ snapshotId: 'changes', files: [] });
+  mockStatus = repository.status;
+  mockChanges = { snapshotId: 'changes', files: [] };
   vi.mocked(api.listRefs).mockResolvedValue([{ fullName: origin.sourceRef, label: 'origin/feature/topic', oid: origin.sourceOid, kind: 'remote' }]);
   vi.mocked(api.listRemotes).mockResolvedValue([]);
   vi.mocked(api.listRemoteBranches).mockResolvedValue({ targets: [origin, other], issues: [] });
@@ -38,6 +41,31 @@ async function openCheckout() {
 function select(branch = origin) { fireEvent.change(screen.getByLabelText('Remote branch'), { target: { value: JSON.stringify([branch.remoteId, branch.sourceRef]) } }); }
 
 describe('remote tracking checkout (mocked IPC)', () => {
+  it('opens and focuses the shared branch filter and reviews the exact matching ref', async () => {
+    vi.mocked(api.listRefs).mockResolvedValue([
+      { fullName: 'refs/heads/feature/topic', label: 'feature/topic', oid: origin.sourceOid, kind: 'local' },
+      { fullName: 'refs/heads/main', label: 'main', oid: other.sourceOid, kind: 'local' },
+    ]);
+    render(<RepositoryView repository={repository} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Branch actions' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Find branches…' }));
+    const filter = await screen.findByRole('searchbox', { name: 'Find branches' });
+    expect(document.activeElement).toBe(filter);
+    await screen.findByRole('option', { name: `other · ${other.sourceRef}` });
+    fireEvent.change(filter, { target: { value: ' FEATURE/TOPIC ' } });
+    expect(within(screen.getByLabelText('Local branch')).queryByRole('option', { name: 'main' })).toBeNull();
+    fireEvent.change(filter, { target: { value: other.sourceRef } });
+    expect(screen.getByText('No matching local branches.')).toBeTruthy();
+    expect(screen.queryByRole('option', { name: `origin · ${origin.sourceRef}` })).toBeNull();
+    select(other);
+    fireEvent.change(screen.getByLabelText('Local branch name'), { target: { value: 'other/topic' } });
+    expect(api.planAction).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Preview checkout' }));
+    await waitFor(() => expect(api.planAction).toHaveBeenCalledWith(repository.repositoryId,
+      expect.objectContaining({ kind: 'checkoutRemoteBranch', remoteId: other.remoteId, sourceRef: other.sourceRef })));
+    expect(api.runAction).not.toHaveBeenCalled();
+  });
+
   it('keeps scope read-only, selects exact remote, retains edited name and cancels without mutation', async () => {
     render(<RepositoryView repository={repository} />);
     fireEvent.click(screen.getByRole("button", { name: "History" }));
@@ -74,7 +102,7 @@ describe('remote tracking checkout (mocked IPC)', () => {
   });
   it.each(['dirty', 'merge', 'squashMerge'] as const)('disables checkout with a visible reason during %s state', async mode => {
     repository.status = { ...repository.status, dirty: mode === 'dirty', gitState: mode === 'dirty' ? 'idle' : mode };
-    vi.mocked(api.getStatus).mockResolvedValue(repository.status);
+    mockStatus = repository.status;
     render(<RepositoryView repository={repository} />);
     fireEvent.click(screen.getByRole("button", { name: "History" }));
     const panel = await openCheckout(); select();
@@ -91,11 +119,11 @@ describe('remote tracking checkout (mocked IPC)', () => {
     fireEvent.change(screen.getByLabelText('Local branch name'), { target: { value: 'custom/topic' } });
     fireEvent.click(screen.getByRole('button', { name: 'Preview checkout' }));
     const confirm = await screen.findByRole('button', { name: 'Create and switch' });
-    vi.mocked(api.getStatus).mockResolvedValue({ ...repository.status, head: { kind: 'branch', name: 'custom/topic', oid: other.sourceOid }, upstream: { remote: 'other', ref: other.sourceRef, ahead: 0, behind: 0 } });
+    mockStatus = { ...repository.status, head: { kind: 'branch', name: 'custom/topic', oid: other.sourceOid }, upstream: { remote: 'other', ref: other.sourceRef, ahead: 0, behind: 0 } };
     fireEvent.click(confirm); fireEvent.click(confirm);
     await screen.findByText('Post-checkout hook failed; inspect actual state');
     expect(api.runAction).toHaveBeenCalledTimes(1);
-    expect(api.getStatus).toHaveBeenCalledTimes(2);
+    expect(api.getWorkingTree).toHaveBeenCalledTimes(2);
     expect(screen.getByRole('button', { name: 'Branch actions' }).getAttribute('title')).toContain('custom/topic');
     expect(screen.getByText(/^Clean ·/).textContent).toContain(other.sourceRef);
     expect((screen.getByLabelText('Local branch name') as HTMLInputElement).value).toBe('custom/topic');
@@ -143,7 +171,7 @@ describe('remote tracking checkout (mocked IPC)', () => {
     await openCheckout(); select();
     fireEvent.click(screen.getByRole('button', { name: 'Preview checkout' }));
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-    await waitFor(() => expect(api.getStatus).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(api.getWorkingTree).toHaveBeenCalledTimes(2));
     await act(async () => finish({ kind: 'eligible', planId: 'obsolete', expiresAt: '', summary: 'Old source commit', destination: '' }));
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.getByRole('alert').textContent).toContain('create a new preview');

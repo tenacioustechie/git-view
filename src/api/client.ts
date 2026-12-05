@@ -16,6 +16,7 @@ export const api = {
   createProject: (path: string, content: T.ProjectContent) => invoke<T.Project>('create_project', { path, content }),
   getStatus: (repositoryId: string) => invoke<T.RepositoryStatus>('get_status', { repositoryId }),
   getChanges: (repositoryId: string) => invoke<T.Changes>('get_changes', { repositoryId }),
+  getWorkingTree: (repositoryId: string) => invoke<T.WorkingTree>('get_working_tree', { repositoryId }),
   listRefs: (repositoryId: string) => invoke<T.GitRef[]>('list_refs', { repositoryId }),
   listRemotes: (repositoryId: string) => invoke<T.Remote[]>('list_remotes', { repositoryId }),
   listRemoteBranches: (repositoryId: string) => invoke<T.RemoteBranchListing>('list_remote_branches', { repositoryId }),

@@ -216,7 +216,7 @@ impl Operations {
         self.store(operation.clone()).await;
         let result = match self
             .engine
-            .execute_cancelable(&prepared, cancel.clone())
+            .execute_cancelable_recorded(&prepared, cancel.clone(), &mut operation.command_steps)
             .await
         {
             Err(stop)
@@ -586,5 +586,6 @@ fn queued(
         error: None,
         output_truncated: false,
         outcome_uncertain: false,
+        command_steps: Vec::new(),
     }
 }

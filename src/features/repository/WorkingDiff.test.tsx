@@ -7,7 +7,7 @@ import { RepositoryView } from './RepositoryView';
 import { WorkingDiff } from './WorkingDiff';
 import { VIEW_STORAGE_KEY } from './useViewPreferences';
 
-vi.mock('../../api/client', () => ({ errorMessage: (error: unknown) => error instanceof Error ? error.message : String(error), api: Object.fromEntries(['getStatus', 'getChanges', 'listRefs', 'listRemotes', 'getHistory', 'getOperations', 'getDiff', 'planAction', 'runAction'].map(name => [name, vi.fn()])) }));
+vi.mock('../../api/client', () => ({ errorMessage: (error: unknown) => error instanceof Error ? error.message : String(error), api: Object.fromEntries(['getWorkingTree', 'listRefs', 'listRemotes', 'getHistory', 'getOperations', 'getDiff', 'planAction', 'runAction'].map(name => [name, vi.fn()])) }));
 const file: ChangedFile = { fileId: 'file-token', displayPath: 'Unicode β file.txt', oldDisplayPath: null, changeKind: 'modified', indexStatus: 'M', worktreeStatus: 'M', untracked: false, conflicted: false, submodule: false };
 const patch = '@@ -2 +2 @@\n-old\n+<script>not executable</script>\n\\ No newline at end of file\n';
 function diff(context: 'staged' | 'unstaged', token = 'diff-token'): DiffResult {
@@ -15,13 +15,16 @@ function diff(context: 'staged' | 'unstaged', token = 'diff-token'): DiffResult 
 }
 let repository: RepositoryOpen;
 let sequence = 0;
+let mockStatus: Awaited<ReturnType<typeof api.getWorkingTree>>['status'];
+let mockChanges: Awaited<ReturnType<typeof api.getWorkingTree>>['changes'];
 beforeEach(() => {
   localStorage.clear();
   vi.resetAllMocks();
+  vi.mocked(api.getWorkingTree).mockImplementation(async () => ({ status: mockStatus, changes: mockChanges }));
   repository = { repositoryId: `hunks-${sequence++}`, displayPath: '/fixture/hunks', status: { ...fixtures.mixed } };
   repository.status.repositoryId = repository.repositoryId;
-  vi.mocked(api.getStatus).mockResolvedValue(repository.status);
-  vi.mocked(api.getChanges).mockResolvedValue({ snapshotId: 'changes-token', files: [file] });
+  mockStatus = repository.status;
+  mockChanges = { snapshotId: 'changes-token', files: [file] };
   vi.mocked(api.listRefs).mockResolvedValue([]); vi.mocked(api.listRemotes).mockResolvedValue([]);
   vi.mocked(api.getHistory).mockResolvedValue(fixtures.history); vi.mocked(api.getOperations).mockResolvedValue([]);
   vi.mocked(api.getDiff).mockImplementation(async request => diff(request.context === 'staged' ? 'staged' : 'unstaged'));
@@ -85,7 +88,7 @@ describe('working hunk actions (mocked IPC)', () => {
   it('unstages from staged context and reloads the same file with fresh file/diff tokens while retaining the draft', async () => {
     await open('staged');
     fireEvent.change(screen.getByLabelText('Commit message'), { target: { value: 'Retain partial commit draft' } });
-    vi.mocked(api.getChanges).mockResolvedValue({ snapshotId: 'fresh-changes', files: [{ ...file, fileId: 'fresh-file' }] });
+    mockChanges = { snapshotId: 'fresh-changes', files: [{ ...file, fileId: 'fresh-file' }] };
     vi.mocked(api.getDiff).mockResolvedValue(diff('staged', 'fresh-diff'));
     fireEvent.click(within(screen.getByLabelText('Hunk 1')).getByRole('button', { name: 'Unstage hunk' }));
     await waitFor(() => expect(api.getDiff).toHaveBeenLastCalledWith({ repositoryId: repository.repositoryId, snapshotId: 'fresh-changes', fileId: 'fresh-file', context: 'staged' }));
@@ -128,18 +131,18 @@ describe('working hunk actions (mocked IPC)', () => {
     vi.mocked(api.getDiff).mockResolvedValue(diff('unstaged', 'after-external-edit'));
     fireEvent.click(within(screen.getByLabelText('Hunk 1')).getByRole('button', { name: 'Stage hunk' }));
     await screen.findByText('Working file changed; review again');
-    await waitFor(() => { expect(api.getStatus).toHaveBeenCalledTimes(2); expect(api.getDiff).toHaveBeenCalledTimes(2); });
+    await waitFor(() => { expect(api.getWorkingTree).toHaveBeenCalledTimes(2); expect(api.getDiff).toHaveBeenCalledTimes(2); });
     expect(api.runAction).not.toHaveBeenCalled();
     expect((screen.getByLabelText('Commit message') as HTMLTextAreaElement).value).toBe('Keep after external edit');
   });
   it('surfaces skipped mutation reason and refreshes actual state instead of leaving old tokens actionable', async () => {
     await open();
     vi.mocked(api.runAction).mockResolvedValue({ ...fixtures.failedAction, repositoryId: repository.repositoryId, action: 'stageHunk', state: 'skipped', error: null, reason: 'Index changed after review' });
-    vi.mocked(api.getChanges).mockResolvedValue({ snapshotId: 'now-clean', files: [] });
+    mockChanges = { snapshotId: 'now-clean', files: [] };
     fireEvent.click(within(screen.getByLabelText('Hunk 1')).getByRole('button', { name: 'Stage hunk' }));
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Index changed after review'));
     expect(screen.queryByLabelText('File diff')).toBeNull();
-    expect(api.getStatus).toHaveBeenCalledTimes(2);
+    expect(api.getWorkingTree).toHaveBeenCalledTimes(2);
   });
   it.each([
     [{ kind: 'text', text: patch, truncated: true, hunkActions: (diff('unstaged') as Extract<DiffResult, {kind:'text'}>).hunkActions }, 'complete diff'],
