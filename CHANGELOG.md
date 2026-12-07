@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 — 2026-12-07
 
 - Repository refresh shows progress and keeps previous data available while
   status and changes, refs, remotes, and history load independently. Failed

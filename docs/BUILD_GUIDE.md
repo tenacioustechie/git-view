@@ -1,6 +1,6 @@
 # Build and installation guide
 
-Reviewed 12 November 2026 for Git View 0.3.0 source (version bump only; build
+Reviewed 7 December 2026 for Git View 0.4.0 source (version bump only; build
 steps unchanged since the 0.2.1 review). The project pins Node 22,
 pnpm 9.12.0, and Rust 1.98.1. The current tested release packages were built
 from source checkpoint `d9af4e6`; exact results and checksums are retained in
@@ -227,7 +227,7 @@ pnpm.cmd tauri build --bundles nsis
 The installer is written below:
 
 ```text
-src-tauri\target\release\bundle\nsis\Git View_0.3.0_x64-setup.exe
+src-tauri\target\release\bundle\nsis\Git View_0.4.0_x64-setup.exe
 ```
 
 When the helper is given `-Check`, it checks the release CLI and launches the
