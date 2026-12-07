@@ -1,5 +1,17 @@
 # Build status
 
+## 2026-12-07: 0.4.0 release preparation
+
+Branch `release/0.4.0`, based on `2b1a7f1` (main after PR #9). The version is
+`0.4.0` in the package, Cargo manifest/lockfile and Tauri configuration;
+`node scripts/ci-release.mjs check` validated all four sources and all **18**
+release-helper tests passed. No code changed since `2b1a7f1`, whose hosted
+matrix (run 47757653741) passed on all four platforms. 0.4.0 contains the
+repository refresh progress and per-section retry, Activity command details,
+and **Branch actions → Find branches…** (PR #9). The hosted matrix and
+tag-triggered draft release for `v0.4.0` are the release build evidence; their
+results are not recorded here.
+
 The PR integration uses `2410c44` as its main baseline. The historical runs
 below record the source they tested. On the integrated branch, Activity logs
 the reviewed fast-forward command separately from the fetch performed by
