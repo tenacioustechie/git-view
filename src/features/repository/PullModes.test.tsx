@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { api } from '../../api/client';
 import { fixtures } from '../../test/fixtures';
 import { RepositoryView } from './RepositoryView';
@@ -8,7 +8,7 @@ import type { PullPreview, RepositoryAction, RepositoryActionPlan, RepositoryOpe
 
 vi.mock('../../api/client', () => ({
   errorMessage: (error: unknown) => error instanceof Error ? error.message : String(error),
-  api: Object.fromEntries(['getStatus', 'getChanges', 'listRefs', 'listRemotes', 'getHistory', 'getCommit', 'getDiff', 'getOperations', 'planAction', 'runAction', 'listRewrites'].map(name => [name, vi.fn()])),
+  api: Object.fromEntries(['getWorkingTree', 'listRefs', 'listRemotes', 'getHistory', 'getCommit', 'getDiff', 'getOperations', 'planAction', 'runAction', 'listRewrites'].map(name => [name, vi.fn()])),
 }));
 
 let repository: RepositoryOpen;
@@ -22,6 +22,11 @@ const eligible = (pullPreview: PullPreview, extra: Partial<Extract<RepositoryAct
 });
 const plannedModes = () => vi.mocked(api.planAction).mock.calls.map(([, action]) => (action as Extract<RepositoryAction, { kind: 'pull' }>).mode);
 const dialog = () => screen.getByRole('dialog', { hidden: true });
+const readyButton = (name: string) => waitFor(() => {
+  const button = screen.getByRole<HTMLButtonElement>('button', { name });
+  expect(button.disabled).toBe(false);
+  return button;
+});
 
 beforeEach(() => {
   localStorage.clear();
@@ -30,8 +35,7 @@ beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(600);
   const id = `pull-repository-${sequence++}`;
   repository = { repositoryId: id, displayPath: '/disposable/repo', status: { ...fixtures.clean, repositoryId: id } };
-  vi.mocked(api.getStatus).mockResolvedValue(repository.status);
-  vi.mocked(api.getChanges).mockResolvedValue({ snapshotId: 'changes-snapshot', files: [] });
+  vi.mocked(api.getWorkingTree).mockResolvedValue({ status: repository.status, changes: { snapshotId: repository.status.snapshotId, files: [] } });
   vi.mocked(api.listRefs).mockResolvedValue([]);
   vi.mocked(api.listRemotes).mockResolvedValue([{ id: 'remote-token', name: 'origin', defaultFetch: true, defaultPush: true, destinationRef: 'refs/heads/main' }]);
   vi.mocked(api.getHistory).mockResolvedValue(fixtures.history);
@@ -48,11 +52,11 @@ it('pulls with rebase by default, refreshes after the fetching preview, and runs
     rebasePreview: { branch: 'refs/heads/main', originalHead: 'a'.repeat(40), ontoRef: 'refs/remotes/origin/main', ontoOid: 'b'.repeat(40), baseOid: 'c'.repeat(40), commits: [{ oid: 'd'.repeat(40), subject: 'Local work' }] },
   }));
   render(<RepositoryView repository={repository} />);
-  const pull = await screen.findByRole('button', { name: 'Pull with rebase' });
-  const statusReads = vi.mocked(api.getStatus).mock.calls.length;
+  const pull = await readyButton('Pull with rebase');
+  const statusReads = vi.mocked(api.getWorkingTree).mock.calls.length;
   await act(async () => { fireEvent.click(pull); });
   expect(api.planAction).toHaveBeenCalledWith(repository.repositoryId, { kind: 'pull', statusSnapshotId: repository.status.snapshotId, mode: 'rebase' });
-  expect(vi.mocked(api.getStatus).mock.calls.length).toBeGreaterThan(statusReads);
+  expect(vi.mocked(api.getWorkingTree).mock.calls.length).toBeGreaterThan(statusReads);
   const review = dialog();
   expect(within(review).getByRole('heading').textContent).toBe('Review pull with rebase');
   expect(review.textContent).toContain('origin/main has 3 new commit(s); main has 2 local commit(s).');
@@ -65,7 +69,7 @@ it('pulls with rebase by default, refreshes after the fetching preview, and runs
 it('choosing a mode from Pull options plans it and makes it the saved default', async () => {
   vi.mocked(api.planAction).mockResolvedValue(eligible(preview('merge', 'merge')));
   render(<RepositoryView repository={repository} />);
-  await screen.findByRole('button', { name: 'Pull with rebase' });
+  await readyButton('Pull with rebase');
   fireEvent.click(screen.getByRole('button', { name: 'Pull options' }));
   const options = screen.getByRole('region', { name: 'Pull options' });
   expect(within(options).getByRole('button', { name: /Pull with rebase/ }).textContent).toContain('Default');
@@ -82,7 +86,8 @@ it('changing the mode inside the review plans again; a behind-only branch shows 
     .mockResolvedValueOnce(eligible(preview('rebase', 'rebase')))
     .mockResolvedValueOnce(eligible(preview('fastForward', 'fastForward')));
   render(<RepositoryView repository={repository} />);
-  await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'Pull with rebase' })); });
+  const pull = await readyButton('Pull with rebase');
+  await act(async () => { fireEvent.click(pull); });
   await act(async () => { fireEvent.change(within(dialog()).getByRole('combobox', { name: 'Pull mode' }), { target: { value: 'fastForward' } }); });
   expect(plannedModes()).toEqual(['rebase', 'fastForward']);
   expect(dialog().textContent).toContain('so it fast-forwards to bbbbbbbb. No commits are rewritten.');
@@ -93,7 +98,8 @@ it('shows why a pull cannot run, such as nothing to pull or a diverged fast-forw
   vi.mocked(api.planAction).mockResolvedValue({ kind: 'blocked', reason: 'main has 2 local commit(s) not on origin/main, which has 3 new commit(s). Choose Pull with rebase or Pull with merge to combine them.', error: { code: 'diverged', message: '', retryable: false } });
   localStorage.setItem(VIEW_STORAGE_KEY, JSON.stringify({ version: 1, preferences: { pullMode: 'fastForward' } }));
   render(<RepositoryView repository={repository} />);
-  await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'Pull fast-forward only' })); });
+  const pull = await readyButton('Pull fast-forward only');
+  await act(async () => { fireEvent.click(pull); });
   expect(plannedModes()).toEqual(['fastForward']);
   expect(screen.getByRole('alert').textContent).toContain('Choose Pull with rebase or Pull with merge');
   expect(api.runAction).not.toHaveBeenCalled();

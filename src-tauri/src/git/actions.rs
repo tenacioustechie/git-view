@@ -866,6 +866,15 @@ impl GitEngine {
         plan: &PreparedAction,
         canceled: Arc<AtomicBool>,
     ) -> AppResult<ActionOutcome> {
+        self.execute_cancelable_recorded(plan, canceled, &mut Vec::new())
+            .await
+    }
+    pub async fn execute_cancelable_recorded(
+        &self,
+        plan: &PreparedAction,
+        canceled: Arc<AtomicBool>,
+        command_steps: &mut Vec<GitCommandStep>,
+    ) -> AppResult<ActionOutcome> {
         let check_canceled = || {
             if canceled.load(Ordering::Acquire) {
                 Err(AppError::new(
@@ -961,16 +970,37 @@ impl GitEngine {
         if let Some(state) = &plan.squash_start {
             merge::write_squash(&plan.repository, state)?;
         }
-        let output = self
-            .runner
-            .run(
-                &plan.repository.root,
-                &plan.args,
-                plan.input.clone(),
-                true,
-                runner::DIAGNOSTIC_LIMIT,
-            )
-            .await?;
+        let recorded_command = match plan.action {
+            RepositoryAction::SwitchBranch { .. } => Some(runner::RecordedCommand::SwitchBranch),
+            RepositoryAction::Fetch { .. } => Some(runner::RecordedCommand::Fetch),
+            RepositoryAction::Pull { mode: None, .. } => {
+                Some(runner::RecordedCommand::FastForwardPull)
+            }
+            RepositoryAction::Pull { .. }
+                if plan
+                    .pull
+                    .as_ref()
+                    .is_some_and(|preview| preview.strategy == PullMode::FastForward) =>
+            {
+                Some(runner::RecordedCommand::FastForwardMerge)
+            }
+            _ => None,
+        };
+        let output = if let Some(command) = recorded_command {
+            self.runner
+                .run_recorded(&plan.repository.root, &plan.args, command, command_steps)
+                .await?
+        } else {
+            self.runner
+                .run(
+                    &plan.repository.root,
+                    &plan.args,
+                    plan.input.clone(),
+                    true,
+                    runner::DIAGNOSTIC_LIMIT,
+                )
+                .await?
+        };
         if let Some(journal) = &plan.squash_start {
             merge::finish_attempt(&plan.repository, &journal.operation_id)?;
         }

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import type { OperationResult } from '../../api/types';
+import type { GitCommandStep, OperationResult } from '../../api/types';
 import { shortcutsBlocked } from '../../app/shortcuts';
 import { Icon } from '../../app/Icon';
 import './activity.css';
@@ -8,6 +8,18 @@ const active = (operation: OperationResult) => ['queued', 'running'].includes(op
 const attention = (operation: OperationResult) => operation.outcomeUncertain || Boolean(operation.error)
   || ['failed', 'stopped', 'skipped', 'canceled'].includes(operation.state);
 const label = (action: string) => action.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
+const commandDescriptions: Record<string, string> = {
+  switch: 'Changes the checked-out local branch.',
+  fetch: 'Downloads refs and objects from the remote.',
+  pull: 'Fetches upstream changes and updates the branch if a fast-forward is possible.',
+  merge: 'Fast-forwards the checked-out branch to the reviewed upstream commit.',
+};
+const commandStates: Record<GitCommandStep['state'], string> = {
+  succeeded: 'Succeeded',
+  failed: 'Failed',
+  spawnFailed: 'Could not start Git',
+  outcomeUncertain: 'Outcome uncertain',
+};
 function timestamp(value: string | null) {
   if (!value) return 'Not recorded';
   const date = new Date(value);
@@ -58,6 +70,17 @@ export function ActivityDrawer({ operations }: { operations: OperationResult[] }
             {operation.error && <p className="activity-error">{operation.error.message}</p>}
             {operation.outcomeUncertain && <p className="activity-warning">Outcome uncertain. Refresh and inspect the repository before retrying; cancellation does not undo completed work.</p>}
             {(operation.outputTruncated || operation.error?.outputTruncated) && <p className="activity-warning">Operation output truncated. Details may be incomplete.</p>}
+            {!!operation.commandSteps?.length && <details className="activity-commands"><summary>Git commands</summary>
+              <p>Git arguments are shown in execution order. Sensitive values are hidden.</p>
+              <ol>{operation.commandSteps.map((step, index) => {
+                const verb = step.arguments.find(argument => Object.hasOwn(commandDescriptions, argument));
+                return <li key={index}>
+                  <code>{['git', ...step.arguments].join(' ')}</code>
+                  {verb && <p>{commandDescriptions[verb]}</p>}
+                  <p>{commandStates[step.state]} · {step.elapsedMs} ms{step.exitCode === null ? '' : ` · Exit code ${step.exitCode}`}</p>
+                </li>;
+              })}</ol>
+            </details>}
             <details><summary>Operation details</summary><dl>
               <dt>Operation ID</dt><dd>{operation.operationId}</dd>
               <dt>Started</dt><dd>{timestamp(operation.startedAt)}</dd><dt>Finished</dt><dd>{timestamp(operation.finishedAt)}</dd>

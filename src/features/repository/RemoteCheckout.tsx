@@ -2,8 +2,9 @@ import { useEffect, useState } from 'react';
 import { api, errorMessage } from '../../api/client';
 import type { GitRef, RemoteCheckoutTarget, RepositoryAction, RepositoryStatus } from '../../api/types';
 
-export function RemoteCheckout({ repositoryId, status, refs, active, refreshVersion, onPlan, onSwitch }: {
+export function RemoteCheckout({ repositoryId, status, refs, active, refreshVersion, matchesBranch, onPlan, onSwitch }: {
   repositoryId: string; status: RepositoryStatus; refs: GitRef[]; active: boolean; refreshVersion: number;
+  matchesBranch: (...fields: string[]) => boolean;
   onPlan: (action: RepositoryAction) => void; onSwitch: (localRef: string) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -29,8 +30,9 @@ export function RemoteCheckout({ repositoryId, status, refs, active, refreshVers
       .finally(() => { if (!disposed) setLoading(false); });
     return () => { disposed = true; };
   }, [repositoryId, open, refreshVersion, status.snapshotId]);
-  const source = branches.find(branch => key(branch) === selected);
-  const collision = refs.find(ref => ref.kind === 'local' && ref.fullName === `refs/heads/${name}`);
+  const matchingBranches = branches.filter(branch => matchesBranch(branch.remoteName, branch.sourceRef, branch.upstreamRef, branch.suggestedName));
+  const source = matchingBranches.find(branch => key(branch) === selected);
+  const collision = source && refs.find(ref => ref.kind === 'local' && ref.fullName === `refs/heads/${name}`);
   const operationName = status.gitState === 'squashMerge' ? 'squash merge review' : status.gitState === 'cherryPick' ? 'cherry-pick' : status.gitState;
   const blocked = status.gitState !== 'idle' ? `Finish the ${operationName} operation before checking out a remote branch.`
     : status.dirty || status.submoduleDirty ? 'Checkout requires a clean index and working tree, including untracked files and submodules.'
@@ -49,9 +51,10 @@ export function RemoteCheckout({ repositoryId, status, refs, active, refreshVers
       {error && <p role="alert">{error} Use Refresh to retry.</p>}
       {issues.map(issue => <p key={issue.sourceRef} role="status">{issue.sourceRef}: {issue.reason}</p>)}
       {!loading && !error && open && !branches.length && <p>No remote branches are available. Check your remotes and use Fetch.</p>}
-      <label>Remote branch<select aria-label="Remote branch" disabled={active || loading} value={selected} onChange={event => choose(event.target.value)}>
+      {!loading && !error && branches.length > 0 && !matchingBranches.length && <p>No matching remote branches.</p>}
+      <label>Remote branch<select aria-label="Remote branch" disabled={active || loading} value={source ? selected : ''} onChange={event => choose(event.target.value)}>
         <option value="">Choose remote branch</option>
-        {branches.map(branch => <option key={key(branch)} value={key(branch)}>{branch.remoteName} · {branch.sourceRef}</option>)}
+        {matchingBranches.map(branch => <option key={key(branch)} value={key(branch)}>{branch.remoteName} · {branch.sourceRef}</option>)}
       </select></label>
       <label>Local branch name<input aria-label="Local branch name" disabled={active} value={name} onChange={event => { setName(event.target.value); setEdited(true); }} /></label>
       {source && <dl><dt>Remote</dt><dd>{source.remoteName}</dd><dt>Source ref</dt><dd>{source.sourceRef}</dd><dt>Source commit</dt><dd>{source.sourceOid}</dd><dt>Intended upstream</dt><dd>{source.upstreamRef}</dd></dl>}

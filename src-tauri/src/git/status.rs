@@ -330,13 +330,23 @@ impl GitEngine {
         status.snapshot_id = self.save_snapshot(snapshot).await;
         Ok(status)
     }
-    pub async fn get_changes(&self, repository_id: &str) -> AppResult<Changes> {
+    pub async fn get_working_tree(
+        &self,
+        repository_id: &str,
+    ) -> AppResult<(RepositoryStatus, Changes)> {
         let status = self.get_status(repository_id).await?;
+        // The snapshot cache can reuse an ID for identical Git state. Resolve
+        // its file IDs from that entry so actions can use the returned tokens.
         let snapshot = self.snapshot(repository_id, &status.snapshot_id).await?;
-        Ok(Changes {
-            snapshot_id: status.snapshot_id,
+        let changes = Changes {
+            snapshot_id: status.snapshot_id.clone(),
             files: snapshot.files.into_iter().map(|file| file.wire).collect(),
-        })
+        };
+        Ok((status, changes))
+    }
+    pub async fn get_changes(&self, repository_id: &str) -> AppResult<Changes> {
+        let (_, changes) = self.get_working_tree(repository_id).await?;
+        Ok(changes)
     }
     pub async fn list_refs(&self, repository_id: &str) -> AppResult<Vec<GitRef>> {
         let repo = self.repository(repository_id).await?;

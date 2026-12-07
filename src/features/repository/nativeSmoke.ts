@@ -42,7 +42,8 @@ async function until<T>(description: string, read: () => T | false | null | unde
 async function button(name: string | RegExp, scope: ParentNode = document) {
   return until(`enabled button ${String(name)}`, () => [...scope.querySelectorAll<HTMLButtonElement>('button')].find(node => {
     const text = node.getAttribute('aria-label') ?? node.textContent?.trim() ?? '';
-    return visible(node) && !node.disabled && (typeof name === 'string' ? text === name : name.test(text));
+    return visible(node) && !node.disabled && node.getAttribute('aria-disabled') !== 'true'
+      && (typeof name === 'string' ? text === name : name.test(text));
   }));
 }
 async function click(name: string | RegExp, scope: ParentNode = document) { (await button(name, scope)).click(); }
@@ -71,7 +72,8 @@ async function refreshRepository() {
   await click('Refresh', repository);
   await until('repository refresh complete', () => {
     const buttons = [...repository.querySelectorAll<HTMLButtonElement>('button')];
-    return buttons.some(node => node.getAttribute('aria-label') === 'Refresh' && !node.disabled);
+    return buttons.some(node => node.getAttribute('aria-label') === 'Refresh'
+      && !node.disabled && node.getAttribute('aria-disabled') !== 'true');
   });
 }
 async function assertDiffVisible() {
@@ -645,7 +647,7 @@ async function runHistorySearchSmoke(checks: string[]) {
     const results = await until(`completed ${kind} search for ${text}`, () => {
       const status = repository.querySelector('.history-search [role="status"]')?.textContent ?? '';
       const list = repository.querySelector<HTMLElement>('[aria-label="Search results"]');
-      if (!list || !status.includes(text) || status.includes('Searching')) return null;
+      if (!list || !status.includes(text) || !status.includes(`${expected.length} matches loaded`)) return null;
       const oids = [...list.querySelectorAll<HTMLButtonElement>('.history-row')].map(row => row.title.split('\n')[0]);
       return JSON.stringify(oids) === JSON.stringify(expected) ? list : null;
     });
@@ -719,12 +721,18 @@ async function runRemoteCheckoutSmoke(checks: string[]) {
     scope.click();
     await until('remote scope selected', () => scope.classList.contains('selected'));
     assert(JSON.stringify((await api.getStatus(fixture.repositoryId)).head) === JSON.stringify(initial.head), 'Selecting remote history scope must leave actual HEAD unchanged');
-    const summary = await until('remote checkout summary', () => [...repository.querySelectorAll<HTMLElement>('summary')].find(node => node.textContent === 'Check out remote branch'));
-    summary.click();
+    await click('Branch actions', repository);
+    await click('Find branches…', repository);
+    const filter = await until('focused branch filter', () => {
+      const input = repository.querySelector<HTMLInputElement>('input.branch-filter');
+      return input && document.activeElement === input ? input : null;
+    });
+    type(filter, fixture.sourceRef);
     const panel = await region('Remote branch checkout');
     const select = await until('remote checkout candidate loaded', () => {
       const element = panel.querySelector<HTMLSelectElement>('[aria-label="Remote branch"]');
-      return element && !element.disabled && [...element.options].some(option => option.value === JSON.stringify([fixture.remoteId, fixture.sourceRef])) ? element : null;
+      return element && !element.disabled && element.options.length === 2
+        && element.options[1].value === JSON.stringify([fixture.remoteId, fixture.sourceRef]) ? element : null;
     });
     select.value = JSON.stringify([fixture.remoteId, fixture.sourceRef]);
     select.dispatchEvent(new Event('change', { bubbles: true }));
@@ -1348,6 +1356,18 @@ export async function runNativeSmoke(): Promise<void> {
     if (!selectedMember.checked) selectedMember.click();
     await click(cleanMember.label, cleanRow);
     const repository = await region('Repository');
+    const workingTree = await api.getWorkingTree(clean.repositoryId);
+    assert(workingTree.status.snapshotId === workingTree.changes.snapshotId, 'Working-tree IPC must return one shared snapshot');
+    await click('Repository activity', repository);
+    const repositoryActivity = await region('Repository activity details');
+    const commandSummary = await until('fast-forward pull Git commands', () => [...repositoryActivity.querySelectorAll('summary')]
+      .find(node => node.textContent === 'Git commands'));
+    commandSummary.click();
+    const commandText = commandSummary.parentElement?.textContent;
+    assert(commandText?.includes('--ff-only') && commandText.includes('<upstream commit>') && commandText.includes('Exit code 0'),
+      'Activity must show the recorded fast-forward command, redacted commit, and successful exit');
+    await click('Close activity', repositoryActivity);
+    checks.push('Native working-tree IPC returned a shared status and changes snapshot; repository Activity showed the redacted fast-forward pull and its successful exit');
     await click('History', repository);
     await until('virtualized history renders', () => repository.querySelector<HTMLButtonElement>('.history-row'));
     await checkHistoryKeyboardAndAlignment(repository, checks);

@@ -51,6 +51,7 @@ Install the pinned dependencies with `pnpm install --frozen-lockfile`. Run `pnpm
 | [Build and installation guide](docs/BUILD_GUIDE.md) | Prerequisites, local development, source checks, release packages, installation, and the current GitHub Actions pipeline |
 | [Feature status](docs/FEATURE_STATUS.md) | Current completion inventory, remaining roadmap, and verification gaps |
 | [Next feature stage](docs/NEXT_STAGE.md) | Confirmed delivery sequence, feature boundaries, acceptance criteria, and implementation preparation |
+| [Everyday Git roadmap](docs/DAILY_GIT_ROADMAP.md) | Repository refresh and Activity progress, planned branch updates, ref management, and conflict workflows |
 | [Create tag design](docs/TAG_DESIGN.md) | Implemented local annotated tag creation at an exact selected commit, with safeguards and remaining acceptance work |
 | [Development machine setup](Dev-Machine-Setup.md) | Mac and Windows prerequisites, SSH access, and readiness checks |
 | [Product and UX](docs/PRODUCT.md) | Scope, screens, CLI behavior, workflows, and feature milestones |

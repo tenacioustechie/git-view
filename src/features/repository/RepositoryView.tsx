@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { api, errorMessage } from '../../api/client';
 import type { Changes, CommitDetails, DiffRequest, DiffResult, GitRef, HistoryPage, HistorySearch, OperationResult, PullMode, PullPreview, Remote, RepositoryAction, RepositoryActionPlan, RepositoryOpen } from '../../api/types';
 import { HistoryGraph } from '../../graph/HistoryGraph';
@@ -42,6 +42,20 @@ function pullResult(preview: PullPreview) {
   return `Your ${preview.local} local commit(s) will be replayed on top of ${upstream} with new IDs (listed below). Conflicts stop for Continue rebase, Skip commit or Abort rebase; a backup is kept.`;
 }
 const hasChange = (status: string | null) => Boolean(status?.trim() && status !== '.' && status !== '?');
+const readLabels = { workingTree: 'Status and changes', refs: 'Refs', remotes: 'Remotes', history: 'History' };
+type RepositoryRead = keyof typeof readLabels;
+type ReadState = { state: 'pending' } | { state: 'ready'; completedAt: number } | { state: 'failed'; message: string; completedAt: number };
+const repositoryReads = Object.keys(readLabels) as RepositoryRead[];
+const pendingReads: Record<RepositoryRead, ReadState> = { workingTree: { state: 'pending' }, refs: { state: 'pending' }, remotes: { state: 'pending' }, history: { state: 'pending' } };
+const refActions = ['switchBranch', 'checkoutRemoteBranch', 'merge', 'squashMerge', 'startRebase'];
+const remoteActions = ['fetch', 'push', 'checkoutRemoteBranch'];
+
+function recordTiming(step: string, start: number, end = performance.now()) {
+  const name = `git-view.repository.${step}`;
+  performance.clearMeasures(name);
+  performance.measure(name, { start, end });
+}
+
 type Planned = { plan: Extract<RepositoryActionPlan, { kind: 'eligible' }>; action: RepositoryAction; cherryMarkerOnly?: boolean };
 export function RepositoryView(props: { repository: RepositoryOpen; onBack?: () => void }) {
   return <RepositoryScreen key={props.repository.repositoryId} {...props} />;
@@ -61,7 +75,10 @@ function RepositoryScreen({ repository, onBack }: { repository: RepositoryOpen; 
   const [searchText, setSearchText] = useState('');
   const [search, setSearch] = useState<HistorySearch | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
-  const [loading, setLoading] = useState(false);
+  const [reads, setReads] = useState(pendingReads);
+  const readStates = useRef(reads);
+  const publishedReads = useRef(reads);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const showCommitInfo = preferences.showCommitDetails;
@@ -92,12 +109,20 @@ function RepositoryScreen({ repository, onBack }: { repository: RepositoryOpen; 
   const [branchName, setBranchName] = useState('');
   const [switchNew, setSwitchNew] = useState(true);
   const [branchTarget, setBranchTarget] = useState('');
+  const [branchQuery, setBranchQuery] = useState('');
+  const branchFilter = branchQuery.trim().toLowerCase();
+  const matchesBranch = (...fields: string[]) => fields.some(field => field.toLowerCase().includes(branchFilter));
+  const localBranches = refs.filter(ref => ref.kind === 'local' && matchesBranch(ref.label, ref.fullName));
+  const selectedLocalBranch = localBranches.find(ref => ref.fullName === branchTarget);
   const [mergeSource, setMergeSource] = useState('');
   const [showCombine, setShowCombine] = useState(false);
   const [showStashes, setShowStashes] = useState(false);
   const [tagDraft, setTagDraft] = useState<TagDraft | null>(null);
   const [refreshVersion, setRefreshVersion] = useState(0);
   const generation = useRef(0);
+  const readEpochs = useRef({ workingTree: 0, refs: 0, remotes: 0, history: 0 });
+  const lastHistoryQuery = useRef({ scope, search });
+  const mounted = useRef(false);
   const loadingPage = useRef<number | null>(null);
   const detailGeneration = useRef(0);
   const submittedDrafts = useRef(new Map<string, string>());
@@ -110,6 +135,12 @@ function RepositoryScreen({ repository, onBack }: { repository: RepositoryOpen; 
   const executing = useRef(false);
   const planning = useRef(false);
   const active = busy || Boolean(status.activeOperationId) || operations.some(operation => !terminal(operation));
+  const workingTreeStale = reads.workingTree.state !== 'ready';
+  const refsStale = reads.refs.state !== 'ready';
+  const remotesStale = reads.remotes.state !== 'ready';
+  const refreshing = repositoryReads.some(read => reads[read].state === 'pending');
+  const fetching = operations.some(operation => operation.action === 'fetch' && !terminal(operation));
+  const loading = reads.history.state === 'pending' || loadingMore;
   const cherryReviewRequired = status.operationContext?.kind === 'cherryPick' && status.operationContext.stopReason === 'unknown';
   const rebaseReviewRequired = status.operationContext?.kind === 'rebase' && status.operationContext.stopReason === 'unknown';
   const operationReviewRequired = cherryReviewRequired || rebaseReviewRequired;
@@ -118,48 +149,96 @@ function RepositoryScreen({ repository, onBack }: { repository: RepositoryOpen; 
     : layoutPage(history?.commits ?? []).rows, [history, search]);
   const clearSearch = useCallback(() => {
     if (!search) { setSearchText(''); return; }
-    generation.current++; setSearch(null); setSearchText(''); setHistory(null); setLoading(true); setError(null);
+    generation.current++; setSearch(null); setSearchText(''); setHistory(null); setError(null);
   }, [search]);
   const changeScope = (next: string | null) => {
     if (sidebar.compact) sidebar.close();
     if (next === scope) return;
-    generation.current++; setHistory(null); setLoading(true); setScope(next);
+    generation.current++; setHistory(null); setScope(next);
   };
   const submitSearch = () => {
     if (!searchText.trim()) { setError('Enter a history search query.'); return; }
     if (/[\r\n]/.test(searchText)) { setError('History search must be a single line.'); return; }
     if (searchField === 'oid' && !/^[a-f0-9]{4,64}$/i.test(searchText)) { setError('Enter a commit OID or at least four hexadecimal characters.'); return; }
-    generation.current++; setHistory(null); setLoading(true); setError(null); setSearch({ field: searchField, text: searchText });
+    generation.current++; setHistory(null); setError(null); setSearch({ field: searchField, text: searchText });
   };
 
-  const refresh = useCallback(async () => {
-    const epoch = ++generation.current;
-    setLoading(true);
-    setError(null);
-    const selectedDiff = diffSelection.current;
-    diffGeneration.current++; updateDiffRequest(null); setDiff(null);
-    try {
-      const [nextStatus, nextChanges, nextRefs, nextRemotes, nextHistory] = await Promise.all([
-        api.getStatus(id), api.getChanges(id), api.listRefs(id), api.listRemotes(id), search ? api.searchHistory(id, search, scope) : api.getHistory(id, scope),
-      ]);
-      if (epoch !== generation.current) return;
-      setStatus(nextStatus); setChanges(nextChanges); setRefs(nextRefs); setRemotes(nextRemotes); setHistory(nextHistory);
-      setRefreshVersion(version => version + 1);
-      if (diffSelection.current === selectedDiff) {
-        const context = selectedDiff?.request.context;
-        const file = context && context !== 'commit' ? nextChanges.files.find(item => item.displayPath === selectedDiff.displayPath && (context === 'staged' ? hasChange(item.indexStatus) : hasChange(item.worktreeStatus) || item.untracked || item.conflicted)) : null;
-        setDiffRequest(file && context ? { repositoryId: id, snapshotId: nextChanges.snapshotId, fileId: file.fileId, context } : null, file?.displayPath);
+  const readRepository = useCallback((requested: RepositoryRead[]) => {
+    function publish(read: RepositoryRead, state: ReadState) {
+      readStates.current = { ...readStates.current, [read]: state };
+      setReads(readStates.current);
+    }
+    async function run<T>(read: RepositoryRead, load: () => Promise<T>, apply: (result: T) => void) {
+      if (!requested.includes(read)) return;
+      const epoch = ++readEpochs.current[read];
+      const start = performance.now();
+      publish(read, { state: 'pending' });
+      try {
+        const result = await load();
+        if (!mounted.current || epoch !== readEpochs.current[read]) return;
+        const completedAt = performance.now();
+        recordTiming(read === 'history' && search ? 'search' : read, start, completedAt);
+        apply(result);
+        publish(read, { state: 'ready', completedAt });
+      } catch (cause) {
+        if (!mounted.current || epoch !== readEpochs.current[read]) return;
+        const completedAt = performance.now();
+        recordTiming(read === 'history' && search ? 'search' : read, start, completedAt);
+        publish(read, { state: 'failed', message: errorMessage(cause), completedAt });
       }
+    }
+    const workingTree = run('workingTree', () => api.getWorkingTree(id), ({ status: nextStatus, changes: nextChanges }) => {
+      setStatus(nextStatus);
+      setChanges(nextChanges);
+      setRefreshVersion(version => version + 1);
+      const selectedDiff = diffSelection.current;
+      if (!selectedDiff || selectedDiff.request.context === 'commit') return;
+      const { context } = selectedDiff.request;
+      const file = nextChanges.files.find(item => item.displayPath === selectedDiff.displayPath && (context === 'staged' ? hasChange(item.indexStatus) : hasChange(item.worktreeStatus) || item.untracked || item.conflicted));
+      setDiffRequest(file ? { repositoryId: id, snapshotId: nextChanges.snapshotId, fileId: file.fileId, context } : null, file?.displayPath);
+    });
+    void run('refs', () => api.listRefs(id), setRefs);
+    void run('remotes', () => api.listRemotes(id), nextRemotes => {
+      setRemotes(nextRemotes);
       setRemoteId(previous => nextRemotes.some(remote => remote.id === previous) ? previous : (nextRemotes.find(remote => remote.defaultFetch)?.id ?? nextRemotes[0]?.id ?? ''));
-    } catch (cause) { if (epoch === generation.current) setError(errorMessage(cause)); }
-    finally { if (epoch === generation.current) setLoading(false); }
+    });
+    void run('history', () => search ? api.searchHistory(id, search, scope) : api.getHistory(id, scope), setHistory);
+    return workingTree;
   }, [id, scope, search, setDiffRequest]);
+  const refresh = useCallback(() => {
+    if (!mounted.current) return Promise.resolve();
+    setLoadingMore(false);
+    setError(null);
+    generation.current++;
+    return readRepository(repositoryReads);
+  }, [readRepository]);
   const currentRefresh = useRef(refresh);
   currentRefresh.current = refresh;
+  const requestRefresh = useCallback(() => {
+    if (!repositoryReads.some(read => readStates.current[read].state === 'pending')) void refresh();
+  }, [refresh]);
 
-  useEffect(() => { void refresh(); return () => { generation.current++; }; }, [refresh]);
+  useLayoutEffect(() => {
+    for (const read of repositoryReads) {
+      const state = reads[read];
+      if (state !== publishedReads.current[read] && state.state !== 'pending') recordTiming(`${read}.publication`, state.completedAt);
+    }
+    publishedReads.current = reads;
+  }, [reads]);
+
   useEffect(() => {
-    const onFocus = () => { void refresh(); };
+    mounted.current = true;
+    void currentRefresh.current();
+    return () => { mounted.current = false; generation.current++; };
+  }, [id]);
+  useLayoutEffect(() => {
+    if (lastHistoryQuery.current.scope === scope && lastHistoryQuery.current.search === search) return;
+    lastHistoryQuery.current = { scope, search };
+    setLoadingMore(false);
+    void readRepository(['history']);
+  }, [readRepository, scope, search]);
+  useEffect(() => {
+    const onFocus = requestRefresh;
     const onKey = (event: KeyboardEvent) => {
       if (shortcutsBlocked() || event.isComposing || event.defaultPrevented) return;
       if (primaryShortcut(event, 'f')) {
@@ -167,13 +246,13 @@ function RepositoryScreen({ repository, onBack }: { repository: RepositoryOpen; 
       } else if (event.key === 'Escape' && (search || searchText) && (event.target === searchInput.current || (event.target instanceof HTMLElement && event.target.closest('.history-list')))) {
         event.preventDefault(); clearSearch();
       } else if (primaryShortcut(event, 'r')) {
-        event.preventDefault(); void refresh();
+        event.preventDefault(); requestRefresh();
       }
     };
     window.addEventListener('focus', onFocus);
     window.addEventListener('keydown', onKey);
     return () => { window.removeEventListener('focus', onFocus); window.removeEventListener('keydown', onKey); };
-  }, [refresh, search, searchText, clearSearch, setDiffRequest]);
+  }, [requestRefresh, search, searchText, clearSearch, setDiffRequest]);
   useEffect(() => {
     if (focusSearch && workspace === 'history') {
       searchInput.current?.focus(); searchInput.current?.select(); setFocusSearch(false);
@@ -181,6 +260,16 @@ function RepositoryScreen({ repository, onBack }: { repository: RepositoryOpen; 
   }, [focusSearch, workspace]);
   useEffect(() => {
     if (!branchPanel || workspace !== 'history') return;
+    if (branchPanel === '.branch-filter') {
+      for (const panel of branchSidebar.current?.querySelectorAll<HTMLDetailsElement>('.switch-controls, .remote-checkout') ?? []) {
+        panel.open = true;
+      }
+      const input = branchSidebar.current?.querySelector<HTMLInputElement>(branchPanel);
+      input?.focus();
+      input?.scrollIntoView?.({ block: 'nearest' });
+      setBranchPanel(null);
+      return;
+    }
     const control = branchSidebar.current?.querySelector<HTMLDetailsElement>(branchPanel);
     if (control) {
       control.open = true;
@@ -189,10 +278,8 @@ function RepositoryScreen({ repository, onBack }: { repository: RepositoryOpen; 
     }
     setBranchPanel(null);
   }, [branchPanel, workspace, branchSidebar]);
-  useEffect(() => {
-    const remote = remotes.find(item => item.id === remoteId);
-    setDestination(remote?.destinationRef ?? (status.head.kind === 'branch' ? `refs/heads/${status.head.name}` : ''));
-  }, [remoteId, remotes, status.head]);
+  const defaultDestination = remotes.find(item => item.id === remoteId)?.destinationRef ?? (status.head.kind === 'branch' ? `refs/heads/${status.head.name}` : '');
+  useEffect(() => { setDestination(defaultDestination); }, [remoteId, defaultDestination]);
 
   useEffect(() => {
     let disposed = false;
@@ -235,7 +322,7 @@ function RepositoryScreen({ repository, onBack }: { repository: RepositoryOpen; 
     void poll();
     const timer = window.setInterval(() => { void poll(); }, 1200);
     return () => { disposed = true; window.clearInterval(timer); };
-  }, [id, refresh]);
+  }, [id]);
 
   useEffect(() => {
     if (planned && !dialog.current?.open) dialog.current?.showModal();
@@ -253,12 +340,25 @@ function RepositoryScreen({ repository, onBack }: { repository: RepositoryOpen; 
     let disposed = false;
     const epoch = diffGeneration.current;
     setDiff(null);
-    if (diffRequest) api.getDiff(diffRequest).then(result => { if (!disposed && epoch === diffGeneration.current) setDiff(result); }).catch(cause => { if (!disposed && epoch === diffGeneration.current) setDiff({ kind: 'unavailable', reason: errorMessage(cause) }); });
+    if (diffRequest) {
+      const start = performance.now();
+      const publish = (result: DiffResult) => {
+        if (disposed || epoch !== diffGeneration.current) return;
+        recordTiming('diff', start);
+        setDiff(result);
+      };
+      api.getDiff(diffRequest).then(publish, cause => publish({ kind: 'unavailable', reason: errorMessage(cause) }));
+    }
     return () => { disposed = true; };
   }, [diffRequest]);
 
+  const staleAction = (kind: RepositoryAction['kind'], states: typeof reads) =>
+    (kind !== 'fetch' && states.workingTree.state !== 'ready') ||
+    (refActions.includes(kind) && states.refs.state !== 'ready') ||
+    (remoteActions.includes(kind) && states.remotes.state !== 'ready');
+
   const execute = async ({ plan, action }: Planned) => {
-    if (executing.current) return;
+    if (executing.current || staleAction(action.kind, readStates.current)) return;
     executing.current = true;
     setBusy(true); setPlanned(null); setError(null);
     try {
@@ -286,7 +386,7 @@ function RepositoryScreen({ repository, onBack }: { repository: RepositoryOpen; 
     finally { executing.current = false; setBusy(false); }
   };
   const act = async (action: RepositoryAction, preview = false, isCurrent?: () => boolean) => {
-    if (planning.current) return;
+    if (planning.current || staleAction(action.kind, readStates.current)) return;
     planning.current = true;
     const epoch = generation.current;
     const detailEpoch = detailGeneration.current;
@@ -321,17 +421,17 @@ function RepositoryScreen({ repository, onBack }: { repository: RepositoryOpen; 
     void act({ kind: 'pull', statusSnapshotId: status.snapshotId, mode }, true);
   };
   const loadMore = async () => {
-    if (!history?.nextCursor || loading || loadingPage.current === generation.current) return;
+    if (!history?.nextCursor || reads.history.state !== 'ready' || loading || loadingPage.current === generation.current) return;
     const epoch = generation.current;
     loadingPage.current = epoch;
-    setLoading(true);
+    setLoadingMore(true);
     try {
       const next = search ? await api.searchHistory(id, search, scope, history.snapshotId, history.nextCursor) : await api.getHistory(id, scope, history.snapshotId, history.nextCursor);
       if (epoch !== generation.current) return;
       if (next.snapshotId !== history.snapshotId) throw new Error('History changed. Refresh to start a new history snapshot.');
       setHistory({ ...next, commits: [...history.commits, ...next.commits] });
     } catch (cause) { if (epoch === generation.current) setError(errorMessage(cause)); }
-    finally { if (loadingPage.current === epoch) loadingPage.current = null; if (epoch === generation.current) setLoading(false); }
+    finally { if (loadingPage.current === epoch) loadingPage.current = null; if (epoch === generation.current) setLoadingMore(false); }
   };
   const working = () => { detailGeneration.current++; setWorkspace('changes'); setSelected(null); setDetails(null); setTagDraft(null); setDiffRequest(null); setShowCombine(false); setShowStashes(false); };
   const browseHistory = () => {
@@ -348,14 +448,14 @@ function RepositoryScreen({ repository, onBack }: { repository: RepositoryOpen; 
     sidebar.reveal();
     setWorkspace('history'); setShowCombine(false); setShowStashes(false); setDiffRequest(null); setBranchPanel(selector);
   };
-  const fileDiff = diffRequest ? <WorkingDiff key={`${diffRequest.snapshotId}:${diffRequest.fileId}:${diffRequest.context}`} request={diffRequest} displayPath={diffFileName} diff={diff} layout={preferences.diffLayout} onLayoutChange={diffLayout => view.update({ diffLayout })} onFileHistory={() => setFileHistory({ request: diffRequest, displayPath: diffFileName, previousPath: (diffRequest.context === 'commit' ? details?.files : changes?.files)?.find(file => file.fileId === diffRequest.fileId)?.oldDisplayPath ?? null })} onBlame={() => setBlame({ request: diffRequest, displayPath: diffFileName, previousPath: (diffRequest.context === 'commit' ? details?.files : changes?.files)?.find(file => file.fileId === diffRequest.fileId)?.oldDisplayPath ?? null })} active={active || loading} blockedReason={operationReviewRequired ? 'Resolve the recorded Git operation context before staging or unstaging hunks.' : null} onAction={action => { void act(action); }} /> : null;
+  const fileDiff = diffRequest ? <WorkingDiff key={`${diffRequest.snapshotId}:${diffRequest.fileId}:${diffRequest.context}`} request={diffRequest} displayPath={diffFileName} diff={diff} layout={preferences.diffLayout} onLayoutChange={diffLayout => view.update({ diffLayout })} onFileHistory={() => setFileHistory({ request: diffRequest, displayPath: diffFileName, previousPath: (diffRequest.context === 'commit' ? details?.files : changes?.files)?.find(file => file.fileId === diffRequest.fileId)?.oldDisplayPath ?? null })} onBlame={() => setBlame({ request: diffRequest, displayPath: diffFileName, previousPath: (diffRequest.context === 'commit' ? details?.files : changes?.files)?.find(file => file.fileId === diffRequest.fileId)?.oldDisplayPath ?? null })} active={active || workingTreeStale} blockedReason={operationReviewRequired ? 'Resolve the recorded Git operation context before staging or unstaging hunks.' : null} onAction={action => { void act(action); }} /> : null;
   const composer = <form className="commit-form" onSubmit={event => { event.preventDefault(); void act({ kind: 'commit', statusSnapshotId: status.snapshotId, message: draft }); }}>
     <label htmlFor="commit-message">Commit message</label><textarea id="commit-message" value={draft} placeholder="Describe the staged changes" onChange={event => { setDraft(event.target.value); drafts.set(id, event.target.value); }} rows={3} />
     <small>Only staged content is committed. Draft kept for this session.</small>
     {status.gitState === 'merge' && <small>Use Continue merge above to finish this merge.</small>}
     {status.gitState === 'cherryPick' && <small>Use the cherry-pick controls above to continue, skip an empty result, or abort. This draft is retained separately.</small>}
     {status.gitState === 'rebase' && <small>Use the rebase controls above to continue, skip, or abort. This draft is retained separately.</small>}
-    <button className="primary-action" type="submit" disabled={active || loading || !changes || operationReviewRequired || !['idle', 'squashMerge'].includes(status.gitState) || status.counts.staged === 0 || status.counts.conflicted > 0 || !draft.trim()}>Commit staged changes ({status.counts.staged})</button>
+    <button className="primary-action" type="submit" disabled={active || workingTreeStale || !changes || operationReviewRequired || !['idle', 'squashMerge'].includes(status.gitState) || status.counts.staged === 0 || status.counts.conflicted > 0 || !draft.trim()}>Commit staged changes ({status.counts.staged})</button>
   </form>;
 
   return <section className="repository-screen" aria-label="Repository" style={{ '--changes-width': `${preferences.changesWidth}px`, '--branches-width': `${preferences.branchesWidth}px`, '--history-width': `${preferences.historyWidth}px` } as CSSProperties}>
@@ -367,6 +467,7 @@ function RepositoryScreen({ repository, onBack }: { repository: RepositoryOpen; 
       <ToolbarPopover name="Branch actions" title={`Branch actions · ${headLabel}`} className="branch-actions" align="left" label={<><Icon name="branch" /><span className="branch-label">{headLabel}</span><Icon name="chevron" /></>}>{close => <>
         <p className="popover-caption">Current branch · {headLabel}</p>
         <button onClick={() => { close(); openBranchPanel('.switch-controls'); }}>Switch branch…</button>
+        <button onClick={() => { close(); openBranchPanel('.branch-filter'); }}>Find branches…</button>
         <button onClick={() => { close(); openBranchPanel('.create-controls'); }}>Create branch…</button>
         <button onClick={() => { close(); openBranchPanel('.remote-checkout'); }}>Check out remote branch…</button>
         <div className="popover-separator" />
@@ -374,12 +475,12 @@ function RepositoryScreen({ repository, onBack }: { repository: RepositoryOpen; 
         <button onClick={() => { close(); openBranchPanel('.rebase-controls'); }}>Rebase branch…</button>
       </>}</ToolbarPopover>
       <div className="repository-remote-actions" role="group" aria-label="Remote actions">
-      <button className="refresh-action" aria-label={loading ? 'Refreshing…' : 'Refresh'} aria-keyshortcuts={shortcutAria('r')} title={`Refresh (${shortcutLabel('r')})`} disabled={loading} onClick={() => { void refresh(); }}><Icon name="refresh" /></button>
+      <button className="refresh-action" aria-label="Refresh" aria-keyshortcuts={shortcutAria('r')} title={`Refresh (${shortcutLabel('r')})`} aria-disabled={refreshing} onClick={requestRefresh}><Icon name="refresh" /></button>
       <select className="toolbar-remote" aria-label="Remote" title="Remote for Fetch and Push; Pull uses the current branch’s upstream" value={remoteId} onChange={event => setRemoteId(event.target.value)}><option value="">No remote</option>{remotes.map(remote => <option key={remote.id} value={remote.id}>{remote.name}</option>)}</select>
-      <button aria-label="Fetch" title="Fetch the selected remote" disabled={active || !remoteId} onClick={() => { void act({ kind: 'fetch', remoteId }, true); }}><Icon name="fetch" />Fetch</button>
+      <button aria-label="Fetch" title="Fetch the selected remote" disabled={active || remotesStale || !remoteId} onClick={() => { void act({ kind: 'fetch', remoteId }, true); }}><Icon name="fetch" />Fetch</button>
       <div className="pull-split" role="group" aria-label="Pull">
-      <button aria-label={pullModeLabels[preferences.pullMode]} title={status.upstream ? `${pullModeLabels[preferences.pullMode]}: fetch ${status.upstream.ref}, then review before changing the branch. Last known ${status.upstream.behind ?? 'unknown'} behind.` : 'Review pull; no upstream configured'} disabled={active || operationReviewRequired} onClick={() => pull(preferences.pullMode)}><Icon name="pull" />Pull{status.upstream?.behind !== null && status.upstream?.behind !== undefined && status.upstream.behind > 0 && <span className="toolbar-count" aria-hidden="true">{status.upstream.behind}</span>}</button>
-      <ToolbarPopover name="Pull options" className="pull-options" label={<Icon name="chevron" />} disabled={active || operationReviewRequired}>{close => <>
+      <button aria-label={pullModeLabels[preferences.pullMode]} title={status.upstream ? `${pullModeLabels[preferences.pullMode]}: fetch ${status.upstream.ref}, then review before changing the branch. Last known ${status.upstream.behind ?? 'unknown'} behind.` : 'Review pull; no upstream configured'} disabled={active || workingTreeStale || operationReviewRequired} onClick={() => pull(preferences.pullMode)}><Icon name="pull" />Pull{status.upstream?.behind !== null && status.upstream?.behind !== undefined && status.upstream.behind > 0 && <span className="toolbar-count" aria-hidden="true">{status.upstream.behind}</span>}</button>
+      <ToolbarPopover name="Pull options" className="pull-options" label={<Icon name="chevron" />} disabled={active || workingTreeStale || operationReviewRequired}>{close => <>
         <p className="popover-caption">Pull from {status.upstream?.ref ?? 'the upstream'}</p>
         {PULL_MODES.map(mode => <button key={mode} onClick={() => { close(); pull(mode); }}>{pullModeLabels[mode]}{mode === preferences.pullMode && <span className="pull-default">Default</span>}</button>)}
         <p className="pull-options-note">Each pull fetches, then shows a review. Your choice becomes the Pull button's default. A branch that is only behind always fast-forwards.</p>
@@ -390,13 +491,13 @@ function RepositoryScreen({ repository, onBack }: { repository: RepositoryOpen; 
         <label>Destination ref<input value={destination} onChange={event => setDestination(event.target.value)} placeholder="refs/heads/main" /></label>
         <label><input type="checkbox" checked={setUpstream} onChange={event => setSetUpstream(event.target.checked)} /> Set upstream</label>
         <small>Review the destination before pushing.</small>
-        <button className="push-preview" disabled={active || operationReviewRequired || !remoteId || !destination} onClick={() => { close(); void act({ kind: 'push', statusSnapshotId: status.snapshotId, remoteId, destinationRef: destination, setUpstream }, true); }}>Preview push</button>
+        <button className="push-preview" disabled={active || workingTreeStale || remotesStale || operationReviewRequired || !remoteId || !destination} onClick={() => { close(); void act({ kind: 'push', statusSnapshotId: status.snapshotId, remoteId, destinationRef: destination, setUpstream }, true); }}>Preview push</button>
       </>}</ToolbarPopover>
       </div>
       <ToolbarPopover name="More repository actions" className="repository-more" label={<Icon name="more" />}>{close => <>
         <p className="popover-caption">History actions</p>
         <button aria-label="Find in history…" aria-keyshortcuts={shortcutAria('f')} onClick={() => { close(); setWorkspace('history'); setShowCombine(false); setShowStashes(false); setDiffRequest(null); setFocusSearch(true); }}>Find in history… <kbd className="shortcut-hint" aria-hidden="true">{shortcutLabel('f')}</kbd></button>
-        <button aria-label="Refresh repository" aria-keyshortcuts={shortcutAria('r')} onClick={() => { close(); void refresh(); }}>Refresh repository <kbd className="shortcut-hint" aria-hidden="true">{shortcutLabel('r')}</kbd></button>
+        <button aria-label="Refresh repository" aria-keyshortcuts={shortcutAria('r')} disabled={refreshing} onClick={() => { close(); requestRefresh(); }}>Refresh repository <kbd className="shortcut-hint" aria-hidden="true">{shortcutLabel('r')}</kbd></button>
         <button onClick={() => { close(); detailGeneration.current++; setWorkspace('history'); setShowCombine(true); setShowStashes(false); setDiffRequest(null); }}>Combine commits…</button>
       </>}</ToolbarPopover>
     </header>
@@ -407,10 +508,23 @@ function RepositoryScreen({ repository, onBack }: { repository: RepositoryOpen; 
       <small>{workspace === 'changes' ? 'Review · stage · commit' : 'Browse commits and manage branches'}</small>
       <ViewPreferencesMenu {...view} />
     </nav>
+    <div role="status" aria-label="Repository refresh" className={refreshing || fetching ? 'repository-notice repository-refresh' : 'sr-only'}>
+      {(refreshing || fetching) && <progress aria-hidden="true" />}
+      {fetching && <span>Fetching remote…</span>}
+      {refreshing && <span>Refreshing repository… Showing previous data where available.</span>}
+      {!refreshing && !fetching && repositoryReads.every(read => reads[read].state === 'ready') && 'Repository refreshed.'}
+    </div>
+    {repositoryReads.map(read => {
+      const result = reads[read];
+      return result.state === 'failed' && <div key={read} className="repository-error repository-read-error">
+        <span role="alert">{readLabels[read]} refresh failed. Previous data may be out of date. {result.message}</span>
+        <button onClick={() => { if (readStates.current[read].state === 'failed') void readRepository([read]); }}>Retry {readLabels[read].toLowerCase()}</button>
+      </div>;
+    })}
     {error && <div role="alert" className="repository-error">{error}<button onClick={() => setError(null)} aria-label="Dismiss error">×</button></div>}
-    <OperationContext status={status} files={changes?.files ?? null} active={active} onPlan={action => { void act(action, true); }} onReview={working} />
+    <OperationContext status={status} files={changes?.files ?? null} active={active || workingTreeStale} onPlan={action => { void act(action, true); }} onReview={working} />
     {status.submoduleDirty && <div className="repository-notice">A submodule has working changes. Open the submodule separately to review it.</div>}
-    {workspace === 'changes' && <ChangesWorkspace changes={changes} selection={diffRequest} disabled={active || loading}
+    {workspace === 'changes' && <ChangesWorkspace changes={changes} failed={reads.workingTree.state === 'failed'} selection={diffRequest} disabled={active || workingTreeStale}
       sidebarWidth={preferences.changesWidth} onResize={width => view.update({ changesWidth: width })}
       blockedReason={operationReviewRequired ? 'Resolve the recorded Git operation context before staging or unstaging files.' : null}
       onSelect={(file, context) => { if (changes) setDiffRequest({ repositoryId: id, snapshotId: changes.snapshotId, fileId: file.fileId, context }, file.displayPath); }}
@@ -420,15 +534,29 @@ function RepositoryScreen({ repository, onBack }: { repository: RepositoryOpen; 
         <div className="history-scope-heading"><h2>History scope</h2><button ref={sidebar.closeButton} hidden={!sidebar.compact} aria-label="Close history scope" onClick={sidebar.close}>×</button></div>
         <button className={scope === null ? 'selected' : ''} onClick={() => changeScope(null)}>All branches and tags</button>
         {(['local', 'remote', 'tag'] as const).map(kind => <div key={kind}><h3>{kind === 'local' ? 'Local branches' : kind === 'remote' ? 'Remote branches' : 'Tags'}</h3>{refs.filter(ref => ref.kind === kind).map(ref => <button title={ref.fullName} key={ref.fullName} className={scope === ref.fullName ? 'selected' : ''} onClick={() => changeScope(ref.fullName)}>{ref.label}</button>)}</div>)}
-        <details className="switch-controls" ref={switchControls}><summary>Switch branch</summary><label>Local branch<select value={branchTarget} onChange={event => setBranchTarget(event.target.value)}><option value="">Choose branch</option>{refs.filter(ref => ref.kind === 'local').map(ref => <option key={ref.fullName} value={ref.fullName}>{ref.label}</option>)}</select></label><button title={status.gitState !== 'idle' ? 'Finish the current Git operation before switching branches.' : undefined} disabled={active || status.gitState !== 'idle' || !branchTarget} onClick={() => { void act({ kind: 'switchBranch', statusSnapshotId: status.snapshotId, localRef: branchTarget }, true); }}>Preview switch</button></details>
-        <RemoteCheckout repositoryId={id} status={status} refs={refs} active={active} refreshVersion={refreshVersion} onPlan={action => { void act(action, true); }} onSwitch={localRef => { setBranchTarget(localRef); if (switchControls.current) { switchControls.current.open = true; switchControls.current.querySelector('select')?.focus(); } }} />
-        <Rebase status={status} refs={refs} active={active} onPlan={(action, isCurrent) => { void act(action, true, isCurrent); }} />
-        <details className="create-controls"><summary>Create branch</summary><label>Name<input value={branchName} onChange={event => setBranchName(event.target.value)} /></label><label><input type="checkbox" checked={switchNew} onChange={event => setSwitchNew(event.target.checked)} /> Switch after creating</label><button title={status.gitState !== 'idle' ? 'Finish the current Git operation before creating a branch.' : undefined} disabled={active || status.gitState !== 'idle' || !branchName || status.head.kind === 'unborn'} onClick={() => { if (status.head.kind !== 'unborn') void act({ kind: 'createBranch', statusSnapshotId: status.snapshotId, name: branchName, startOid: selected ?? status.head.oid, switchAfterCreate: switchNew }, true); }}>Preview create</button><small>Starts at {selected ? selected.slice(0, 8) : 'HEAD'}.</small></details>
+        <label>Find branches<input className="branch-filter" type="search" value={branchQuery} onChange={event => setBranchQuery(event.target.value)} /></label>
+        <details className="switch-controls" ref={switchControls}><summary>Switch branch</summary>
+          <p>Current branch · {headLabel}</p>
+          <label>Local branch<select value={selectedLocalBranch?.fullName ?? ''} onChange={event => setBranchTarget(event.target.value)}>
+            <option value="">Choose branch</option>{localBranches.map(ref => <option key={ref.fullName} value={ref.fullName}>{ref.label}</option>)}
+          </select></label>
+          {branchFilter && !localBranches.length && <p>No matching local branches.</p>}
+          <button title={status.gitState !== 'idle' ? 'Finish the current Git operation before switching branches.' : undefined}
+            disabled={active || workingTreeStale || refsStale || status.gitState !== 'idle' || !selectedLocalBranch}
+            onClick={() => { if (selectedLocalBranch) void act({ kind: 'switchBranch', statusSnapshotId: status.snapshotId, localRef: selectedLocalBranch.fullName }, true); }}>Preview switch</button>
+        </details>
+        <RemoteCheckout repositoryId={id} status={status} refs={refs} active={active || workingTreeStale || refsStale || remotesStale} refreshVersion={refreshVersion}
+          matchesBranch={matchesBranch} onPlan={action => { void act(action, true); }} onSwitch={localRef => {
+            setBranchQuery(''); setBranchTarget(localRef);
+            if (switchControls.current) { switchControls.current.open = true; switchControls.current.querySelector('select')?.focus(); }
+          }} />
+        <Rebase status={status} refs={refs} active={active || workingTreeStale || refsStale} onPlan={(action, isCurrent) => { void act(action, true, isCurrent); }} />
+        <details className="create-controls"><summary>Create branch</summary><label>Name<input value={branchName} onChange={event => setBranchName(event.target.value)} /></label><label><input type="checkbox" checked={switchNew} onChange={event => setSwitchNew(event.target.checked)} /> Switch after creating</label><button title={status.gitState !== 'idle' ? 'Finish the current Git operation before creating a branch.' : undefined} disabled={active || workingTreeStale || status.gitState !== 'idle' || !branchName || status.head.kind === 'unborn'} onClick={() => { if (status.head.kind !== 'unborn') void act({ kind: 'createBranch', statusSnapshotId: status.snapshotId, name: branchName, startOid: selected ?? status.head.oid, switchAfterCreate: switchNew }, true); }}>Preview create</button><small>Starts at {selected ? selected.slice(0, 8) : 'HEAD'}.</small></details>
         <details className="merge-controls"><summary>Merge branches</summary>
           <label>Source branch<select aria-label="Merge source branch" value={mergeSource} onChange={event => setMergeSource(event.target.value)}><option value="">Choose source</option>{refs.filter(ref => (ref.kind === 'local' || ref.kind === 'remote') && (status.head.kind !== 'branch' || ref.fullName !== `refs/heads/${status.head.name}`)).map(ref => <option key={ref.fullName} value={ref.fullName}>{ref.label}</option>)}</select></label>
           <small>Target: {headLabel}. Start with a clean working tree.</small>
-          <button disabled={active || !mergeSource || status.gitState !== 'idle' || status.head.kind !== 'branch'} onClick={() => { void act({ kind: 'merge', statusSnapshotId: status.snapshotId, sourceRef: mergeSource }, true); }}>Merge branch</button>
-          <button disabled={active || !mergeSource || status.gitState !== 'idle' || status.head.kind !== 'branch'} onClick={() => { void act({ kind: 'squashMerge', statusSnapshotId: status.snapshotId, sourceRef: mergeSource }, true); }}>Squash merge branch</button>
+          <button disabled={active || workingTreeStale || refsStale || !mergeSource || status.gitState !== 'idle' || status.head.kind !== 'branch'} onClick={() => { void act({ kind: 'merge', statusSnapshotId: status.snapshotId, sourceRef: mergeSource }, true); }}>Merge branch</button>
+          <button disabled={active || workingTreeStale || refsStale || !mergeSource || status.gitState !== 'idle' || status.head.kind !== 'branch'} onClick={() => { void act({ kind: 'squashMerge', statusSnapshotId: status.snapshotId, sourceRef: mergeSource }, true); }}>Squash merge branch</button>
           <small>Squash merge stages the branch changes for review and an explicit commit.</small>
         </details>
       </aside>
@@ -442,11 +570,11 @@ function RepositoryScreen({ repository, onBack }: { repository: RepositoryOpen; 
           {search && <small role="status">{loading ? 'Searching…' : history ? `${history.commits.length} matches loaded` : 'Search unavailable. Retry or clear the search.'} · {search.field}: {search.text} · {scope ?? 'All branches and tags'}. Results omit graph edges.</small>}
         </form>
         <button className={`working-entry ${selected === null ? 'selected' : ''}`} onClick={working}>Working changes <small>{status.counts.staged} staged · {status.counts.unstaged} unstaged · {status.counts.untracked} untracked · {status.counts.conflicted} conflicts</small></button>
-        <HistoryGraph key={`${scope ?? ''}:${search ? `${search.field}:${search.text}` : 'history'}`} rows={graph} selected={selected} onSelect={oid => { void inspect(oid); }} loading={loading} failed={!history} searchResults={search !== null} more={Boolean(history?.nextCursor)} onMore={() => { void loadMore(); }} />
+        <HistoryGraph key={`${scope ?? ''}:${search ? `${search.field}:${search.text}` : 'history'}`} rows={graph} selected={selected} onSelect={oid => { void inspect(oid); }} loading={loading} failed={!history} searchResults={search !== null} more={reads.history.state !== 'failed' && Boolean(history?.nextCursor)} onMore={() => { void loadMore(); }} />
       </section>
       <PanelDivider name="Resize history panel" value={preferences.historyWidth} min={PANEL_LIMITS.historyWidth[0]} max={PANEL_LIMITS.historyWidth[1]} onChange={width => view.update({ historyWidth: width })} />
       <section className={`repository-details${!showStashes && !showCombine ? ' commit-inspector' : ''}`} aria-label={showStashes ? 'Stash workspace' : showCombine ? 'History rewrite' : 'Commit details'}>
-        {showStashes ? <Stashes repositoryId={id} status={status} files={changes?.files ?? []} active={active} refreshVersion={refreshVersion} diffLayout={preferences.diffLayout} onDiffLayoutChange={diffLayout => view.update({ diffLayout })} onPlan={(action, isCurrent) => { void act(action, true, isCurrent); }} onClose={working} /> : showCombine ? <CombineCommits repositoryId={id} status={status} active={active} refreshVersion={refreshVersion} onPlan={action => { void act(action, true); }} onClose={working} /> : selected ? <>
+        {showStashes ? <Stashes repositoryId={id} status={status} files={changes?.files ?? []} active={active || workingTreeStale} refreshVersion={refreshVersion} diffLayout={preferences.diffLayout} onDiffLayoutChange={diffLayout => view.update({ diffLayout })} onPlan={(action, isCurrent) => { void act(action, true, isCurrent); }} onClose={working} /> : showCombine ? <CombineCommits repositoryId={id} status={status} active={active || workingTreeStale} refreshVersion={refreshVersion} onPlan={action => { void act(action, true); }} onClose={working} /> : selected ? <>
           {!details ? <p className="empty">Loading commit…</p> : <>
             <div className="commit-inspector-heading"><h2 title={selected}>Commit {selected.slice(0, 8)}</h2><button aria-expanded={showCommitInfo} onClick={() => view.update({ showCommitDetails: !showCommitInfo })}>{showCommitInfo ? 'Hide details' : 'Show details'}</button></div>
             <div className="commit-overview" hidden={!showCommitInfo}>
@@ -456,8 +584,8 @@ function RepositoryScreen({ repository, onBack }: { repository: RepositoryOpen; 
             </details>
             <section className="cherry-pick-selection" aria-label="Cherry-pick selected commit">
               <p>Current target: {headLabel}{status.head.kind !== 'unborn' && ` at ${status.head.oid}`}. History scope does not change this target.</p>
-              <p>{details.parents.length > 1 ? 'Merge commits are not supported by this single-commit cherry-pick workflow.' : status.head.kind !== 'branch' ? 'Switch to an existing local branch before cherry-picking.' : status.gitState !== 'idle' ? 'Finish the current Git operation before cherry-picking.' : status.dirty || status.submoduleDirty ? 'Cherry-pick requires a clean index and working tree, including untracked files and submodules.' : active ? 'Wait for the current repository operation to finish.' : 'Apply this commit’s changes to the current branch, preserving its message and author.'}</p>
-              <button disabled={active || details.parents.length > 1 || status.head.kind !== 'branch' || status.gitState !== 'idle' || status.dirty || status.submoduleDirty} onClick={() => { void act({ kind: 'cherryPick', statusSnapshotId: status.snapshotId, sourceOid: details.oid }, true); }}>Cherry-pick commit</button>
+              <p>{details.parents.length > 1 ? 'Merge commits are not supported by this single-commit cherry-pick workflow.' : status.head.kind !== 'branch' ? 'Switch to an existing local branch before cherry-picking.' : status.gitState !== 'idle' ? 'Finish the current Git operation before cherry-picking.' : status.dirty || status.submoduleDirty ? 'Cherry-pick requires a clean index and working tree, including untracked files and submodules.' : workingTreeStale ? 'Wait for fresh status and changes before cherry-picking.' : active ? 'Wait for the current repository operation to finish.' : 'Apply this commit’s changes to the current branch, preserving its message and author.'}</p>
+              <button disabled={active || workingTreeStale || details.parents.length > 1 || status.head.kind !== 'branch' || status.gitState !== 'idle' || status.dirty || status.submoduleDirty} onClick={() => { void act({ kind: 'cherryPick', statusSnapshotId: status.snapshotId, sourceOid: details.oid }, true); }}>Cherry-pick commit</button>
             </section>
             <CreateTag details={details} status={status} active={active} draft={tagDraft} onDraft={setTagDraft} onPlan={action => { void act(action, true); }} />
             </div>
@@ -473,7 +601,7 @@ function RepositoryScreen({ repository, onBack }: { repository: RepositoryOpen; 
         <label>Pull mode <select value={planned.plan.pullPreview.mode} disabled={busy} onChange={event => { setPlanned(null); pull(event.target.value as PullMode); }}>{PULL_MODES.map(mode => <option key={mode} value={mode}>{pullModeNames[mode]}</option>)}</select></label>
         <p>Fetched {planned.plan.pullPreview.remote} at {new Date(planned.plan.pullPreview.fetchedAt).toLocaleTimeString()}. <strong>{planned.plan.pullPreview.upstreamRef.replace(/^refs\/remotes\//, '')}</strong> has {planned.plan.pullPreview.incoming} new commit(s); <strong>{planned.plan.pullPreview.branch}</strong> has {planned.plan.pullPreview.local} local commit(s).</p>
         <p>{pullResult(planned.plan.pullPreview)}</p>
-      </section>}{(planned.action.kind === 'merge' || planned.action.kind === 'squashMerge') && <p><strong>Source:</strong> {planned.action.sourceRef}<br /><strong>Current target:</strong> {headLabel}</p>}{planned.plan.destination && <p><strong>Destination:</strong> {planned.plan.destination}</p>}{planned.plan.tagPreview && <section aria-label="Tag preview"><p><strong>Name:</strong> {planned.plan.tagPreview.name}<br /><strong>Commit:</strong> <code>{planned.plan.tagPreview.targetOid}</code><br /><strong>Subject:</strong> {planned.plan.tagPreview.subject || '(no subject)'}</p><p>Annotated tag · {planned.plan.tagPreview.signing === 'configured' ? 'signing enabled by Git configuration' : 'unsigned by current Git configuration'} · local only</p></section>}{planned.action.kind === 'squashMerge' && <p>The result stays staged for review. You must explicitly create the normal commit afterward. Squash conflicts have no ordinary merge abort.</p>}{planned.action.kind === 'abortMerge' && <p>Abort the current ordinary merge. Git will attempt to restore the state before the merge; inspect any changes you made during conflict resolution before proceeding.</p>}{planned.cherryMarkerOnly && <p>Clear only the recorded app cherry-pick marker after Git state is rechecked. The reviewed branch, index, and working files remain unchanged.</p>}{planned.action.kind === 'abortCherryPick' && !planned.cherryMarkerOnly && <p>Abort this cherry-pick using the reviewed Git state. Git may discard edits made while resolving it, including unrelated staged edits, and restore files to the reviewed current HEAD. If original target context is unknown, no return to an earlier target is promised. Inspect actual state if Git cannot abort.</p>}{planned.action.kind === 'skipCherryPick' && <p>Finish this empty cherry-pick without creating a commit. The source commit will not be added to the target history.</p>}{planned.action.kind === 'applyStash' && <p>Apply retains the saved stash. Inspect actual working-file and index state after success or conflict; stash conflicts do not provide an ordinary merge abort.</p>}{planned.action.kind === 'deleteStash' && <p>Delete only the reviewed saved entry. Previously applied working changes remain; a recovery backup is retained.</p>}{planned.action.kind === 'finalizeStashDelete' && <p>Finalize may complete the previously reviewed stash deletion. The recovery backup remains; working files are not restored.</p>}{planned.action.kind === 'combineCommits' && <><p>This rewrites history and creates a backup. The selected commits may already be published.</p><ol>{planned.action.commitOids.map(oid => <li key={oid}><code>{oid}</code></li>)}</ol><pre className="commit-message">{planned.action.message}</pre></>}{planned.action.kind === 'recoverCombine' && <p>Recovery rechecks the original branch and backup, and preserves working-file edits. Later branch commits require manual review.</p>}{planned.plan.rebasePreview && <section aria-label="Rebase preview"><p><strong>Current branch:</strong> {planned.plan.rebasePreview.branch} at {planned.plan.rebasePreview.originalHead}</p><p><strong>Onto:</strong> {planned.plan.rebasePreview.ontoRef} at {planned.plan.rebasePreview.ontoOid}</p><p><strong>Merge base:</strong> {planned.plan.rebasePreview.baseOid}</p><p>These commits will be replayed in order with new IDs:</p><ol>{planned.plan.rebasePreview.commits.map(commit => <li key={commit.oid}>{commit.subject} · <code>{commit.oid}</code></li>)}</ol><p>A normal push may reject a branch whose old commits were published. Fetch and push are separate actions.</p></section>}{planned.action.kind === "skipRebase" && <p>Skip omits the commit being replayed. Git may discard edits made while resolving it. Review the exact commit and current files before confirming.</p>}{planned.action.kind === "abortRebase" && <p>Abort asks Git to restore the original branch and HEAD. Resolution edits may be discarded. Inspect actual files and refs afterward.</p>}<p>Preconditions are checked again before execution.</p><div className="dialog-actions"><button onClick={cancelPreview}>Cancel</button><button disabled={busy} onClick={() => { void execute(planned); }}>{planned.plan.pullPreview ? pullRunLabels[planned.plan.pullPreview.strategy] : planned.cherryMarkerOnly ? 'Clear interrupted cherry-pick' : planned.action.kind === 'checkoutRemoteBranch' ? 'Create and switch' : planned.action.kind === 'createTag' ? 'Create local tag' : `Run ${actionLabel(planned.action.kind)}`}</button></div></>}
+      </section>}{(planned.action.kind === 'merge' || planned.action.kind === 'squashMerge') && <p><strong>Source:</strong> {planned.action.sourceRef}<br /><strong>Current target:</strong> {headLabel}</p>}{planned.plan.destination && <p><strong>Destination:</strong> {planned.plan.destination}</p>}{planned.plan.tagPreview && <section aria-label="Tag preview"><p><strong>Name:</strong> {planned.plan.tagPreview.name}<br /><strong>Commit:</strong> <code>{planned.plan.tagPreview.targetOid}</code><br /><strong>Subject:</strong> {planned.plan.tagPreview.subject || '(no subject)'}</p><p>Annotated tag · {planned.plan.tagPreview.signing === 'configured' ? 'signing enabled by Git configuration' : 'unsigned by current Git configuration'} · local only</p></section>}{planned.action.kind === 'squashMerge' && <p>The result stays staged for review. You must explicitly create the normal commit afterward. Squash conflicts have no ordinary merge abort.</p>}{planned.action.kind === 'abortMerge' && <p>Abort the current ordinary merge. Git will attempt to restore the state before the merge; inspect any changes you made during conflict resolution before proceeding.</p>}{planned.cherryMarkerOnly && <p>Clear only the recorded app cherry-pick marker after Git state is rechecked. The reviewed branch, index, and working files remain unchanged.</p>}{planned.action.kind === 'abortCherryPick' && !planned.cherryMarkerOnly && <p>Abort this cherry-pick using the reviewed Git state. Git may discard edits made while resolving it, including unrelated staged edits, and restore files to the reviewed current HEAD. If original target context is unknown, no return to an earlier target is promised. Inspect actual state if Git cannot abort.</p>}{planned.action.kind === 'skipCherryPick' && <p>Finish this empty cherry-pick without creating a commit. The source commit will not be added to the target history.</p>}{planned.action.kind === 'applyStash' && <p>Apply retains the saved stash. Inspect actual working-file and index state after success or conflict; stash conflicts do not provide an ordinary merge abort.</p>}{planned.action.kind === 'deleteStash' && <p>Delete only the reviewed saved entry. Previously applied working changes remain; a recovery backup is retained.</p>}{planned.action.kind === 'finalizeStashDelete' && <p>Finalize may complete the previously reviewed stash deletion. The recovery backup remains; working files are not restored.</p>}{planned.action.kind === 'combineCommits' && <><p>This rewrites history and creates a backup. The selected commits may already be published.</p><ol>{planned.action.commitOids.map(oid => <li key={oid}><code>{oid}</code></li>)}</ol><pre className="commit-message">{planned.action.message}</pre></>}{planned.action.kind === 'recoverCombine' && <p>Recovery rechecks the original branch and backup, and preserves working-file edits. Later branch commits require manual review.</p>}{planned.plan.rebasePreview && <section aria-label="Rebase preview"><p><strong>Current branch:</strong> {planned.plan.rebasePreview.branch} at {planned.plan.rebasePreview.originalHead}</p><p><strong>Onto:</strong> {planned.plan.rebasePreview.ontoRef} at {planned.plan.rebasePreview.ontoOid}</p><p><strong>Merge base:</strong> {planned.plan.rebasePreview.baseOid}</p><p>These commits will be replayed in order with new IDs:</p><ol>{planned.plan.rebasePreview.commits.map(commit => <li key={commit.oid}>{commit.subject} · <code>{commit.oid}</code></li>)}</ol><p>A normal push may reject a branch whose old commits were published. Fetch and push are separate actions.</p></section>}{planned.action.kind === "skipRebase" && <p>Skip omits the commit being replayed. Git may discard edits made while resolving it. Review the exact commit and current files before confirming.</p>}{planned.action.kind === "abortRebase" && <p>Abort asks Git to restore the original branch and HEAD. Resolution edits may be discarded. Inspect actual files and refs afterward.</p>}<p>Preconditions are checked again before execution.</p><div className="dialog-actions"><button onClick={cancelPreview}>Cancel</button><button disabled={busy || staleAction(planned.action.kind, reads)} onClick={() => { void execute(planned); }}>{planned.plan.pullPreview ? pullRunLabels[planned.plan.pullPreview.strategy] : planned.cherryMarkerOnly ? 'Clear interrupted cherry-pick' : planned.action.kind === 'checkoutRemoteBranch' ? 'Create and switch' : planned.action.kind === 'createTag' ? 'Create local tag' : `Run ${actionLabel(planned.action.kind)}`}</button></div></>}
     </dialog>
   </section>;
 }

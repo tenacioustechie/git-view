@@ -143,6 +143,12 @@ export interface AppError {
 }
 
 export type JobState = 'queued' | 'running' | 'succeeded' | 'stopped' | 'failed' | 'skipped' | 'canceled';
+export interface GitCommandStep {
+  arguments: string[];
+  state: 'succeeded' | 'failed' | 'spawnFailed' | 'outcomeUncertain';
+  elapsedMs: number;
+  exitCode: number | null;
+}
 export interface OperationResult {
   operationId: string;
   batchId: string | null;
@@ -160,10 +166,12 @@ export interface OperationResult {
   error: AppError | null;
   outputTruncated: boolean;
   outcomeUncertain: boolean;
+  commandSteps?: GitCommandStep[];
 }
 
 export interface RepositoryOpen { repositoryId: string; displayPath: string; status: RepositoryStatus }
 export interface Changes { snapshotId: string; files: ChangedFile[] }
+export interface WorkingTree { status: RepositoryStatus; changes: Changes }
 export interface GitRef { fullName: string; label: string; oid: string; kind: 'local' | 'remote' | 'tag' | 'head' }
 export interface Remote { id: string; name: string; defaultFetch: boolean; defaultPush: boolean; destinationRef: string | null }
 export interface RemoteCheckoutTarget { remoteId: string; remoteName: string; sourceRef: string; sourceOid: string; upstreamRef: string; suggestedName: string }

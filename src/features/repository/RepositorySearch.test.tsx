@@ -5,19 +5,22 @@ import { fixtures } from '../../test/fixtures';
 import type { CommitSummary, HistoryPage, RepositoryOpen } from '../../api/types';
 import { RepositoryView } from './RepositoryView';
 
-vi.mock('../../api/client', () => ({ errorMessage: (error: unknown) => error instanceof Error ? error.message : String(error), api: Object.fromEntries(['getStatus', 'getChanges', 'listRefs', 'listRemotes', 'getHistory', 'searchHistory', 'getCommit', 'getDiff', 'getOperations', 'planAction', 'runAction', 'listRewrites'].map(name => [name, vi.fn()])) }));
+vi.mock('../../api/client', () => ({ errorMessage: (error: unknown) => error instanceof Error ? error.message : String(error), api: Object.fromEntries(['getWorkingTree', 'listRefs', 'listRemotes', 'getHistory', 'searchHistory', 'getCommit', 'getDiff', 'getOperations', 'planAction', 'runAction', 'listRewrites'].map(name => [name, vi.fn()])) }));
 const match = (oid: string, subject: string): CommitSummary => ({ oid, subject, parents: ['hidden-parent'], authorName: 'Author', authoredAt: '', refs: [], boundary: false });
 const page: HistoryPage = { snapshotId: 'search-snapshot', commits: [match('a'.repeat(40), 'Matched newer'), match('b'.repeat(40), 'Matched older')], nextCursor: null };
 let repository: RepositoryOpen;
 let sequence = 0;
+let mockStatus: Awaited<ReturnType<typeof api.getWorkingTree>>['status'];
+let mockChanges: Awaited<ReturnType<typeof api.getWorkingTree>>['changes'];
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(api.getWorkingTree).mockImplementation(async () => ({ status: mockStatus, changes: mockChanges }));
   vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(600);
   vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(600);
   repository = { repositoryId: `search-${sequence++}`, displayPath: '/fixture/search', status: { ...fixtures.clean } };
   repository.status.repositoryId = repository.repositoryId;
-  vi.mocked(api.getStatus).mockResolvedValue(repository.status);
-  vi.mocked(api.getChanges).mockResolvedValue({ snapshotId: 'changes', files: [] });
+  mockStatus = repository.status;
+  mockChanges = { snapshotId: 'changes', files: [] };
   vi.mocked(api.listRefs).mockResolvedValue([{ fullName: 'refs/heads/main', label: 'main', oid: page.commits[0].oid, kind: 'local' }]);
   vi.mocked(api.listRemotes).mockResolvedValue([]);
   vi.mocked(api.getHistory).mockResolvedValue(fixtures.history);
@@ -105,10 +108,10 @@ describe('repository history search (mocked IPC)', () => {
     expect(api.searchHistory).toHaveBeenLastCalledWith(repository.repositoryId, { field: 'oid', text: 'abcdef' }, null);
     search('oversized', 'message');
     expect(await screen.findByRole('alert')).toHaveProperty('textContent', expect.stringContaining('512 UTF-8 bytes'));
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss error' }));
+    expect(screen.getByRole('button', { name: 'Retry history' })).toBeTruthy();
     expect(screen.queryByText('No commits match this search.')).toBeNull();
     search('ab', 'oid');
-    expect(screen.getByRole('alert').textContent).toContain('at least four hexadecimal');
+    expect(screen.getByText('Enter a commit OID or at least four hexadecimal characters.')).toBeTruthy();
     expect(api.searchHistory).toHaveBeenCalledTimes(2);
   });
   it('focuses search with platform shortcut, clears with Escape and preserves the commit draft', async () => {

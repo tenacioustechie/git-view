@@ -1,5 +1,75 @@
 # Build status
 
+The PR integration uses `2410c44` as its main baseline. The historical runs
+below record the source they tested. On the integrated branch, Activity logs
+the reviewed fast-forward command separately from the fetch performed by
+pull preview. Rebase and merge-commit execution remain outside command logging.
+
+## 2026-12-05: searchable branch selectors
+
+Windows 11 x64 working tree based on `6175614`, including the refresh and
+Activity slice below. **Branch actions → Find branches…** focuses one filter
+for the existing local switch and remote tracking checkout selectors. The
+renderer regression exercises focus, case-insensitive local filtering, exact
+remote selection when short names match, and preview without execution.
+Windows checks passed: `node node_modules/vitest/vitest.mjs run --reporter=dot`
+(231 tests), `node node_modules/typescript/bin/tsc --noEmit`,
+`node node_modules/eslint/bin/eslint.js src`,
+`node node_modules/vite/bin/vite.js build`, and `git diff --check`.
+This slice changes renderer behavior only, so the Rust suite below was not
+repeated.
+The instrumented Windows build and `scripts/windows-desktop-smoke.ps1` passed
+all 68 checks. The remote checkout scenarios used the toolbar picker to focus
+the filter and select the exact fetched ref before exercising checkout, dirty
+worktree blocking, and local-name collision handling. Local report
+`.tools/GitViewNativeSmoke-512ff9a517344a60a69b82dc17821ae9.json`.
+macOS and Linux were not exercised in this slice.
+
+## 2026-12-05: everyday repository refresh and Activity
+
+Windows 11 x64 working tree based on `61756141562f1b2c33b33cb68e0d2c7fcd4520bc`.
+The repository view uses one working-tree IPC read for status and file list
+tokens. Status and changes, refs, remotes, and history can complete separately.
+The renderer records the latest read durations and publication delays in its
+Performance timeline. Activity records sanitized process attempts for local
+switch, fetch, and fast-forward pull on terminal operation results.
+
+The Windows runner tests passed 8 checks for Git invocation and output handling,
+including command argument redaction and process outcome classification.
+The separate Git engine suite passed 23 tests with one opt-in performance test
+ignored. The batch switch acceptance test passed and verified one command record
+for the executed repository and no record for skipped or duplicate alias rows.
+The Git tests use disposable repositories and local remotes.
+
+Windows automated and build checks passed:
+
+- `cargo test --locked --manifest-path src-tauri/Cargo.toml` — 190 tests
+  passed and two opt-in performance tests were ignored.
+- `node node_modules/vitest/vitest.mjs run --reporter=dot` — 230 tests
+  in 24 files, including slow history, stale action gating, and isolated retry.
+- `node node_modules/typescript/bin/tsc --noEmit` and
+  `node node_modules/eslint/bin/eslint.js src`.
+- `node node_modules/vite/bin/vite.js build` — regular frontend bundle.
+- `cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets
+  --features native-smoke -- -D warnings`, Cargo format check, and
+  `git diff --check`.
+- `VITE_NATIVE_SMOKE=1` frontend build, then
+  `cargo build --locked --manifest-path src-tauri/Cargo.toml --features native-smoke,tauri/custom-protocol`
+  and `scripts/windows-desktop-smoke.ps1` — 68 desktop checks passed. The first
+  run caught a transient empty-search state during query changes. The rerun
+  verified the completed no-match state, shared working-tree snapshot IDs, and
+  redacted pull arguments in the Activity drawer. Local report
+  `.tools/GitViewNativeSmoke-93f1da3c32f443b7a51c9952397af4bb.json`.
+
+The branch update preparation checked fast-forward, merge, squash, and rebase
+integration shapes in disposable repositories. This isolated topology check
+updated the remote-tracking ref directly to simulate fetch. It establishes the
+expected ancestry and fast-forward behavior for later workflow tests.
+
+Warm and cold repository refresh measurements and native assistive-technology
+acceptance are open. macOS and Linux were not exercised at this working-tree
+revision.
+
 ## 2026-11-18: combine message editor kept mounted during refresh (flaky test fix)
 
 Branch `fix/combine-editor-refresh`, based on `eae0e2e`. The test "retains

@@ -151,7 +151,22 @@ async fn behind_only_fast_forwards_in_every_mode_after_fetching_in_preview() {
         assert_eq!((preview.incoming, preview.local), (1, 0));
         assert_eq!(preview.upstream_ref, "refs/remotes/origin/main");
         assert_eq!(preview.upstream_oid, head(f.source.path()));
-        f.engine.execute(&plan).await.unwrap();
+        let mut steps = Vec::new();
+        f.engine
+            .execute_cancelable_recorded(&plan, Default::default(), &mut steps)
+            .await
+            .unwrap();
+        let [step] = steps.as_slice() else {
+            panic!("expected one fast-forward command");
+        };
+        assert_eq!(step.state, GitCommandStepState::Succeeded);
+        assert!(step.arguments.ends_with(&[
+            "merge".into(),
+            "--ff-only".into(),
+            "--no-autostash".into(),
+            "--".into(),
+            "<upstream commit>".into(),
+        ]));
         assert_eq!(head(f.clone.path()), head(f.source.path()), "{mode:?}");
         assert_eq!(
             std::fs::read_to_string(f.clone.path().join("notes.txt")).unwrap(),

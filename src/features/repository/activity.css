@@ -11,7 +11,10 @@
 .activity-heading label,.activity-heading button { font-size:12px; }
 .activity-scroll { min-height:0; overflow:auto; overscroll-behavior:contain; padding:0 16px 12px; }
 .activity-scroll ol { list-style:none; padding:0; margin:0; }
-.activity-scroll li { border:1px solid var(--border); border-radius:7px; padding:12px; margin:8px 0; font-size:12px; overflow-wrap:anywhere; }
+.activity-scroll > ol > li { border:1px solid var(--border); border-radius:7px; padding:12px; margin:8px 0; font-size:12px; overflow-wrap:anywhere; }
+.activity-commands ol { list-style:decimal inside; }
+.activity-commands li { margin:8px 0; }
+.activity-commands code { user-select:text; }
 .activity-result-heading { display:flex; align-items:center; gap:8px; }
 .activity-result-heading>strong { text-transform:capitalize; }
 .activity-result-heading time { margin-left:auto; color:var(--muted); font-size:11px; }

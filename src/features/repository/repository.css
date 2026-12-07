@@ -76,6 +76,10 @@
 .repository-error,.repository-notice { padding:10px 16px; border-bottom:1px solid var(--border); }
 .repository-error { color:var(--danger); display:flex; align-items:center; justify-content:space-between; gap:10px; }
 .repository-notice { background:color-mix(in srgb,var(--accent) 10%,var(--panel)); }
+.repository-refresh { display:flex; align-items:center; flex-wrap:wrap; gap:8px; flex-shrink:0; font-size:13px; }
+.repository-refresh progress { width:76px; height:8px; accent-color:var(--accent); }
+.repository-read-error { font-size:13px; overflow-wrap:anywhere; }
+.repository-read-error button { flex-shrink:0; }
 .merge-notice { display:flex; align-items:center; justify-content:space-between; gap:16px; }
 .merge-notice p { margin:5px 0; font-size:13px; }
 .merge-notice-actions { display:flex; gap:8px; flex-shrink:0; }
@@ -121,6 +125,7 @@
 .repository-remote-actions { display:flex; align-items:center; gap:4px; padding-left:10px; margin-left:auto; border-left:1px solid var(--border); flex-shrink:0; }
 .repository-toolbar .toolbar-remote { width:88px; padding:6px; font-size:12px; border-color:transparent; background:var(--bg); }
 .repository-toolbar .refresh-action { width:32px; padding:6px; border-color:transparent; background:transparent; }
+.repository-toolbar .refresh-action[aria-disabled=true] { opacity:.5; cursor:default; }
 .repository-more .toolbar-popover-trigger { width:32px; padding:6px; border-color:transparent; background:transparent; }
 .branch-actions .toolbar-popover-trigger { border-color:transparent; background:var(--bg); }
 .branch-label { max-width:160px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
