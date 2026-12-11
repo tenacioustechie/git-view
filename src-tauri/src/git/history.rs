@@ -623,9 +623,35 @@ impl GitEngine {
                 "--",
             ])
         };
+        let files = self.historical_files(&repo, &args).await?;
+        let snapshot_id = self
+            .save_snapshot(Snapshot {
+                repository_id: repository_id.into(),
+                fingerprint: String::new(),
+                status: None,
+                files: files.clone(),
+                commit: Some((oid.clone(), parent.clone())),
+            })
+            .await;
+        Ok(CommitDetails {
+            snapshot_id,
+            oid,
+            parents: commit.parents,
+            selected_parent: parent,
+            message: commit.message,
+            author: commit.author,
+            committer: commit.committer,
+            files: files.into_iter().map(|f| f.wire).collect(),
+        })
+    }
+    async fn historical_files(
+        &self,
+        repo: &Repository,
+        args: &[OsString],
+    ) -> AppResult<Vec<FileEntry>> {
         let bytes = runner::checked(
             self.runner
-                .run(&repo.root, &args, None, false, runner::STRUCTURED_LIMIT)
+                .run(&repo.root, args, None, false, runner::STRUCTURED_LIMIT)
                 .await?,
         )?
         .stdout;
@@ -672,26 +698,148 @@ impl GitEngine {
                 old_path: old_path.map(path_bytes),
             });
         }
+        Ok(files)
+    }
+
+    pub async fn compare_revisions(
+        &self,
+        repository_id: &str,
+        base: &str,
+        target: &str,
+        since_base: bool,
+    ) -> AppResult<RevisionComparison> {
+        let repo = self.repository(repository_id).await?;
+        if repo.common_dir.join("info/grafts").exists() {
+            return Err(AppError::new("unsupported_history", "Legacy grafts change raw ancestry. Remove or migrate them before comparing revisions."));
+        }
+        for value in [base, target] {
+            let oid =
+                matches!(value.len(), 40 | 64) && value.bytes().all(|b| b.is_ascii_hexdigit());
+            let reference = ["refs/heads/", "refs/remotes/", "refs/tags/"]
+                .iter()
+                .any(|prefix| value.starts_with(prefix));
+            if !oid
+                && (!reference
+                    || value.len() > 1024
+                    || self
+                        .runner
+                        .read(&repo.root, &["check-ref-format", value])
+                        .await
+                        .is_err())
+            {
+                return Err(AppError::new(
+                    "invalid_revision",
+                    "Select a ref or enter a full commit ID.",
+                ));
+            }
+        }
+        let base_oid = self.history_commit_oid(&repo, base).await?;
+        let target_oid = self.history_commit_oid(&repo, target).await?;
+        let output = self
+            .runner
+            .run(
+                &repo.root,
+                &runner::args(&[
+                    "--no-replace-objects",
+                    "merge-base",
+                    "--all",
+                    &base_oid,
+                    &target_oid,
+                ]),
+                None,
+                false,
+                runner::STRUCTURED_LIMIT,
+            )
+            .await?;
+        let merge_base = if output.code == 1 {
+            None
+        } else {
+            let stdout = text(&runner::checked(output)?.stdout);
+            let mut bases = stdout.lines();
+            bases
+                .next()
+                .filter(|_| bases.next().is_none())
+                .map(str::to_owned)
+        };
+        let from = if since_base {
+            merge_base.as_deref().ok_or_else(|| AppError::new("comparison_base_unavailable", "A unique common ancestor is unavailable. History may be shallow, unrelated, or have multiple merge bases. Use Tip to tip."))?
+        } else {
+            &base_oid
+        };
+        let args = runner::args(&[
+            "--no-replace-objects",
+            "diff",
+            "--name-status",
+            "-z",
+            "--find-renames",
+            from,
+            &target_oid,
+            "--",
+        ]);
+        let files = self.historical_files(&repo, &args).await?;
+        let (base_only, target_only) = tokio::try_join!(
+            self.comparison_commits(&repo, &base_oid, &target_oid),
+            self.comparison_commits(&repo, &target_oid, &base_oid),
+        )?;
         let snapshot_id = self
             .save_snapshot(Snapshot {
                 repository_id: repository_id.into(),
                 fingerprint: String::new(),
                 status: None,
                 files: files.clone(),
-                commit: Some((oid.clone(), parent.clone())),
+                commit: Some((target_oid.clone(), Some(from.into()))),
             })
             .await;
-        Ok(CommitDetails {
+        Ok(RevisionComparison {
             snapshot_id,
-            oid,
-            parents: commit.parents,
-            selected_parent: parent,
-            message: commit.message,
-            author: commit.author,
-            committer: commit.committer,
+            base_oid,
+            target_oid,
+            merge_base,
+            base_only,
+            target_only,
             files: files.into_iter().map(|f| f.wire).collect(),
         })
     }
+
+    async fn comparison_commits(
+        &self,
+        repo: &Repository,
+        tip: &str,
+        other: &str,
+    ) -> AppResult<ComparisonCommits> {
+        let output = self
+            .runner
+            .read(
+                &repo.root,
+                &[
+                    "--no-replace-objects",
+                    "rev-list",
+                    "--max-count=101",
+                    tip,
+                    "--not",
+                    other,
+                    "--",
+                ],
+            )
+            .await?;
+        let mut ids: Vec<_> = text(&output).lines().map(str::to_owned).collect();
+        let truncated = ids.len() > 100;
+        ids.truncate(100);
+        let entries = if ids.is_empty() {
+            Vec::new()
+        } else {
+            commits(&self.runner, repo, &ids)
+                .await?
+                .into_iter()
+                .map(|commit| ComparisonCommit {
+                    oid: commit.oid,
+                    subject: commit.message.lines().next().unwrap_or("").into(),
+                })
+                .collect()
+        };
+        Ok(ComparisonCommits { entries, truncated })
+    }
+
     pub async fn get_diff(&self, request: DiffRequest) -> AppResult<DiffResult> {
         let repo = self.repository(&request.repository_id).await?;
         let snapshot = self
@@ -716,7 +864,7 @@ impl GitEngine {
             "--ignore-submodules=none",
         ]);
         match request.context.as_str() {
-            "commit" => {
+            "commit" | "comparison" => {
                 args.insert(0, "--no-replace-objects".into());
                 let (oid, parent) = snapshot.commit.as_ref().ok_or_else(|| {
                     AppError::new("invalid_context", "Select a historical file first.")

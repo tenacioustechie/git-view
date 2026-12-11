@@ -5,6 +5,7 @@ import { HistoryGraph } from '../../graph/HistoryGraph';
 import { layoutPage } from '../../graph/layout';
 import { CombineCommits } from './CombineCommits';
 import { RemoteCheckout } from './RemoteCheckout';
+import { RevisionComparison } from './RevisionComparison';
 import { Rebase } from './Rebase';
 import { OperationContext } from './OperationContext';
 import { Stashes } from './Stashes';
@@ -109,6 +110,7 @@ function RepositoryScreen({ repository, onBack }: { repository: RepositoryOpen; 
   const [branchName, setBranchName] = useState('');
   const [switchNew, setSwitchNew] = useState(true);
   const [branchTarget, setBranchTarget] = useState('');
+  const [comparisonTarget, setComparisonTarget] = useState<string | null>(null);
   const [branchQuery, setBranchQuery] = useState('');
   const branchFilter = branchQuery.trim().toLowerCase();
   const matchesBranch = (...fields: string[]) => fields.some(field => field.toLowerCase().includes(branchFilter));
@@ -497,6 +499,7 @@ function RepositoryScreen({ repository, onBack }: { repository: RepositoryOpen; 
       <ToolbarPopover name="More repository actions" className="repository-more" label={<Icon name="more" />}>{close => <>
         <p className="popover-caption">History actions</p>
         <button aria-label="Find in history…" aria-keyshortcuts={shortcutAria('f')} onClick={() => { close(); setWorkspace('history'); setShowCombine(false); setShowStashes(false); setDiffRequest(null); setFocusSearch(true); }}>Find in history… <kbd className="shortcut-hint" aria-hidden="true">{shortcutLabel('f')}</kbd></button>
+        <button onClick={() => { close(); setComparisonTarget(''); }}>Compare revisions…</button>
         <button aria-label="Refresh repository" aria-keyshortcuts={shortcutAria('r')} disabled={refreshing} onClick={() => { close(); requestRefresh(); }}>Refresh repository <kbd className="shortcut-hint" aria-hidden="true">{shortcutLabel('r')}</kbd></button>
         <button onClick={() => { close(); detailGeneration.current++; setWorkspace('history'); setShowCombine(true); setShowStashes(false); setDiffRequest(null); }}>Combine commits…</button>
       </>}</ToolbarPopover>
@@ -590,12 +593,16 @@ function RepositoryScreen({ repository, onBack }: { repository: RepositoryOpen; 
             <CreateTag details={details} status={status} active={active} draft={tagDraft} onDraft={setTagDraft} onPlan={action => { void act(action, true); }} />
             </div>
             <div className="commit-comparison">{details.parents.length > 0 ? <label>Compare with parent<select aria-label="Compare with parent" value={details.selectedParent ?? ''} onChange={event => { void inspect(details.oid, event.target.value); }}>{details.parents.map((parent, index) => <option key={parent} value={parent}>Parent {index + 1}: {parent.slice(0, 8)}</option>)}</select></label> : <p>Root commit · compared with empty tree</p>}</div>
+            <button type="button" onClick={() => setComparisonTarget(details.oid)}>Compare with…</button>
             <CommitFiles key={details.snapshotId} files={details.files} selection={diffRequest} onSelect={file => setDiffRequest({ repositoryId: id, snapshotId: details.snapshotId, fileId: file.fileId, context: 'commit' }, file.displayPath)} diff={workspace === 'history' ? fileDiff : null} />
           </>}
         </> : <div className="diff-empty"><h2>Select a commit</h2><p>Inspect its message and changed files, or return to Changes to prepare your next commit.</p></div>}
       </section>
     </div>
     <ActivityDrawer operations={operations} />
+    {comparisonTarget !== null && <RevisionComparison repositoryId={id} refs={refs}
+      base={status.head.kind === 'branch' ? `refs/heads/${status.head.name}` : status.head.kind === 'detached' ? status.head.oid : ''}
+      target={comparisonTarget} onClose={() => setComparisonTarget(null)} />}
     <dialog ref={dialog} onCancel={cancelPreview} aria-labelledby="action-preview-title">
       {planned && <><h2 id="action-preview-title">Review {planned.plan.pullPreview ? pullModeLabels[planned.plan.pullPreview.mode].toLowerCase() : planned.cherryMarkerOnly ? 'clear interrupted cherry-pick' : planned.action.kind === 'checkoutRemoteBranch' ? 'remote checkout' : planned.action.kind === 'squashMerge' ? 'squash merge' : actionLabel(planned.action.kind)}</h2><p>{planned.plan.summary}</p>{planned.plan.pullPreview && <section className="pull-preview" aria-label="Pull preview">
         <label>Pull mode <select value={planned.plan.pullPreview.mode} disabled={busy} onChange={event => { setPlanned(null); pull(event.target.value as PullMode); }}>{PULL_MODES.map(mode => <option key={mode} value={mode}>{pullModeNames[mode]}</option>)}</select></label>

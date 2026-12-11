@@ -636,6 +636,16 @@ async function runHistorySearchSmoke(checks: string[]) {
   const scope = await until('main branch scope available', () => [...repository.querySelectorAll<HTMLButtonElement>('.repository-refs button')].find(node => node.title === fixture.scopeRef));
   scope.click();
   await until('main branch scope selected', () => scope.classList.contains('selected'));
+  await click('More repository actions', repository);
+  await click('Compare revisions…', repository);
+  const compare = await until('revision comparison dialog', () => repository.querySelector<HTMLDialogElement>('.revision-comparison[open]'));
+  type(compare.querySelectorAll('input')[0], fixture.matchOids[0]);
+  type(compare.querySelectorAll('input')[1], fixture.otherOid);
+  await click('Compare', compare);
+  await click('search.txt', compare);
+  await until('real comparison patch', () => compare.querySelector('.unified-diff'));
+  await click('Close comparison', compare);
+  checks.push('Native revision comparison pinned diverged commits and opened their actual file diff');
   const query = repository.querySelector<HTMLInputElement>('[aria-label="History search query"]');
   const field = repository.querySelector<HTMLSelectElement>('[aria-label="History search field"]');
   assert(query && field, 'Repository must expose labeled history search controls');

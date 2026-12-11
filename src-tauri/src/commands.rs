@@ -308,3 +308,17 @@ pub fn open_update_page(app: tauri::AppHandle, state: State<'_, AppState>) -> Ap
         .open_url(url, None::<&str>)
         .map_err(|e| AppError::new("open_failed", format!("Could not open your browser: {e}")))
 }
+
+#[tauri::command]
+pub async fn compare_revisions(
+    state: State<'_, AppState>,
+    repository_id: String,
+    base: String,
+    target: String,
+    since_base: bool,
+) -> AppResult<RevisionComparison> {
+    state
+        .engine
+        .compare_revisions(&repository_id, &base, &target, since_base)
+        .await
+}

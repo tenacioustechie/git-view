@@ -5,6 +5,20 @@ The table records the baseline before the first delivery slice. See the [feature
 for current scope, the [user guide](USER_GUIDE.md) for existing controls, and
 [Build status](BUILD_STATUS.md) for dated platform and package evidence.
 
+## Recommended delivery order
+
+1. Compare any two revisions with unique commits and file diffs. Git Extensions
+   demonstrates this workflow in its [revision browser](https://gitextensions.readthedocs.io/en/latest/browse_repository/).
+2. Finish branch upstream and worktree visibility, then add stash-and-switch
+   and reviewed integration-branch updates. See [GitKraken worktrees](https://help.gitkraken.com/gitkraken-desktop/worktrees/).
+3. Add a three-way text conflict editor with operation-specific side labels.
+4. Add revert and reflog recovery, then guarded amend, undo, and interactive
+   rebase. See [GitHub Desktop commit actions](https://docs.github.com/en/desktop/managing-commits)
+   and [Fork reflog and bisect](https://git-fork.com/).
+5. Help users triage repository groups by conflicts, divergence, failed actions,
+   missing upstreams, and stale status. Follow with line staging, explicit tag
+   publication, reviewed branch cleanup, and guided bisect.
+
 ## What the review found
 
 | Workflow | Current source | Main gap |

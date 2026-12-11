@@ -76,6 +76,79 @@ fn repo() -> TempDir {
 fn write(path: &Path, name: &str, body: &str) {
     std::fs::write(path.join(name), body).unwrap();
 }
+
+#[tokio::test]
+async fn revision_comparison_pins_diverged_tips_and_supports_merge_base_diff() {
+    let dir = repo();
+    let path = dir.path();
+    write(path, "root", "root\n");
+    commit(path, "root");
+    let root = git(path, &["rev-parse", "HEAD"]);
+    git(path, &["branch", "side"]);
+    write(path, "main file", "main\n");
+    commit(path, "main");
+    git(path, &["switch", "side"]);
+    write(path, "side file", "side\n");
+    commit(path, "side");
+    git(path, &["tag", "-am", "review", "review"]);
+    let engine = GitEngine::isolated();
+    let id = engine.open_repository(path).await.unwrap().repository_id;
+    let tips = engine
+        .compare_revisions(&id, "refs/heads/main", "refs/tags/review", false)
+        .await
+        .unwrap();
+    assert_eq!(tips.merge_base.as_deref(), Some(root.as_str()));
+    assert_eq!(tips.base_only.entries[0].subject, "main");
+    assert_eq!(tips.target_only.entries[0].subject, "side");
+    assert_eq!(tips.files.len(), 2);
+    let since = engine
+        .compare_revisions(&id, &tips.base_oid, "refs/heads/side", true)
+        .await
+        .unwrap();
+    assert_eq!(since.files.len(), 1);
+    assert_eq!(since.files[0].display_path, "side file");
+    write(path, "side file", "new tip\n");
+    commit(path, "later");
+    let diff = engine
+        .get_diff(DiffRequest {
+            repository_id: id.clone(),
+            snapshot_id: since.snapshot_id,
+            file_id: since.files[0].file_id.clone(),
+            context: "comparison".into(),
+        })
+        .await
+        .unwrap();
+    assert!(
+        matches!(diff, DiffResult::Text { text, .. } if text.contains("+side") && !text.contains("new tip"))
+    );
+    assert!(engine
+        .compare_revisions(&id, "refs/heads/main~1", "refs/heads/side", false)
+        .await
+        .is_err());
+    assert_eq!(git(path, &["status", "--porcelain"]), "");
+    let equal = engine
+        .compare_revisions(&id, "refs/heads/main", "refs/heads/main", false)
+        .await
+        .unwrap();
+    assert!(equal.files.is_empty());
+    assert!(equal.base_only.entries.is_empty() && equal.target_only.entries.is_empty());
+    git(path, &["switch", "--orphan", "unrelated"]);
+    write(path, "unrelated", "new root\n");
+    commit(path, "unrelated");
+    let unrelated = engine
+        .compare_revisions(&id, "refs/heads/main", "refs/heads/unrelated", false)
+        .await
+        .unwrap();
+    assert!(unrelated.merge_base.is_none());
+    assert_eq!(
+        engine
+            .compare_revisions(&id, "refs/heads/main", "refs/heads/unrelated", true)
+            .await
+            .unwrap_err()
+            .code,
+        "comparison_base_unavailable"
+    );
+}
 fn commit(path: &Path, message: &str) {
     git(path, &["add", "--all"]);
     git(path, &["commit", "-m", message]);

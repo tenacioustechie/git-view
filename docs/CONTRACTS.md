@@ -250,6 +250,12 @@ process-attempt order. A placeholder can replace any sensitive argument.
 
 ## Query commands
 
+`compare_revisions(repositoryId, base, target, sinceBase)` accepts full branch
+or tag refs or full commit IDs. It returns pinned endpoint IDs, a nullable
+unique merge-base ID, two bounded unique-commit lists, and changed files with
+a historical snapshot ID for `get_diff` with context `comparison`. A missing or ambiguous merge base
+blocks common-ancestor comparison. Tip-to-tip comparison remains available.
+
 `get_working_tree(repositoryId)` returns `{ status, changes }` with one shared
 snapshot ID for the status and changed-file list. The independent status and
 changes queries remain available.

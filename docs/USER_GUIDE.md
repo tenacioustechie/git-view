@@ -1,5 +1,8 @@
 # Git View user guide
 
+Revision comparison coverage reviewed 11 December 2026 on the working tree
+based on `fcfcff9`.
+
 Refresh, Activity, and branch picker coverage reviewed 5 December 2026 against
 the working tree based on `6175614`. Ref navigation and cherry-pick coverage
 was reviewed against `6175614`.
@@ -31,6 +34,7 @@ packages, and platform limitations.
 - [Create and edit project files](#create-and-edit-project-files)
 - [Check and update a group](#check-and-update-a-group)
 - [Browse and search history](#browse-and-search-history)
+- [Compare revisions](#compare-revisions)
 - [Inspect file history](#inspect-file-history)
 - [Inspect line attribution with Blame](#inspect-line-attribution-with-blame)
 - [View and panel preferences](#view-and-panel-preferences)
@@ -574,6 +578,17 @@ Graph connectors are omitted between filtered results to avoid implying false
 parent relationships. **Clear search** restores the graph. Refresh if Git View
 reports an expired history snapshot. Historical views ignore replacement refs
 and reject legacy grafts.
+
+## Compare revisions
+
+Choose **More → Compare revisions…** or **Compare with…** on a selected commit.
+Select full branch or tag refs from the suggestions, or enter full commit IDs.
+Choose **Tip to tip** for endpoint differences or **Changes since common
+ancestor** for the target's changes from their unique merge base. Choose
+**Compare** to capture the endpoints. Expand either side's unique commits
+and select a changed file to inspect its diff. Each commit list shows up to
+100 entries. Choose **Compare** again to reload moving refs or retry a failed
+read. **Close comparison** returns to the repository.
 
 ## Inspect file history
 
