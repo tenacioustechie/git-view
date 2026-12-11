@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 - 2026-12-11
 
 - Compare two branches, tags, or commits in History. Inspect unique commits and
   changed files tip to tip or from their common ancestor.

@@ -1,6 +1,6 @@
 # Build and installation guide
 
-Reviewed 7 December 2026 for Git View 0.4.0 source (version bump only; build
+Reviewed 11 December 2026 for Git View 0.5.0 source (version bump only; build
 steps unchanged since the 0.2.1 review). The project pins Node 22,
 pnpm 9.12.0, and Rust 1.98.1. The current tested release packages were built
 from source checkpoint `d9af4e6`; exact results and checksums are retained in

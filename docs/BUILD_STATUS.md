@@ -1,5 +1,11 @@
 # Build status
 
+## 2026-12-11: revision comparison release
+
+Git View 0.5.0 is prepared from merged PR #11 at `56bd1ed`. The version tag
+starts the four-platform package matrix and draft release workflow. Evidence
+for the feature working tree appears below.
+
 ## 2026-12-11: revision comparison
 
 Windows working tree based on `fcfcff9`. The renderer suite passed 247 tests
