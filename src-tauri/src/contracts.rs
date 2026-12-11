@@ -903,3 +903,25 @@ mod tests {
         serde_json::from_value::<HistoryPage>(v["history"].clone()).unwrap();
     }
 }
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevisionComparison {
+    pub snapshot_id: String,
+    pub base_oid: String,
+    pub target_oid: String,
+    pub merge_base: Option<String>,
+    pub base_only: ComparisonCommits,
+    pub target_only: ComparisonCommits,
+    pub files: Vec<ChangedFile>,
+}
+#[derive(Debug, Serialize)]
+pub struct ComparisonCommits {
+    pub entries: Vec<ComparisonCommit>,
+    pub truncated: bool,
+}
+#[derive(Debug, Serialize)]
+pub struct ComparisonCommit {
+    pub oid: String,
+    pub subject: String,
+}

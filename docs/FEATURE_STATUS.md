@@ -1,5 +1,9 @@
 # Feature status
 
+Revision comparison coverage reviewed 11 December 2026 on the working tree
+based on `fcfcff9`. History supports read-only tip-to-tip and common-ancestor
+file diffs, pinned revision IDs, and bounded unique-commit lists.
+
 Everyday repository workflow coverage reviewed 5 December 2026 in the working
 tree based on `6175614`. See the [Everyday Git roadmap](DAILY_GIT_ROADMAP.md)
 for the delivery sequence and remaining acceptance checks.

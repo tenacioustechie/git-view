@@ -80,6 +80,9 @@
 .repository-refresh progress { width:76px; height:8px; accent-color:var(--accent); }
 .repository-read-error { font-size:13px; overflow-wrap:anywhere; }
 .repository-read-error button { flex-shrink:0; }
+.revision-comparison { width:min(920px, 90vw); max-height:85vh; overflow:auto; overflow-wrap:anywhere; }
+.revision-comparison form { display:flex; flex-wrap:wrap; align-items:end; gap:12px; }
+.revision-comparison ul { max-height:220px; overflow:auto; }
 .merge-notice { display:flex; align-items:center; justify-content:space-between; gap:16px; }
 .merge-notice p { margin:5px 0; font-size:13px; }
 .merge-notice-actions { display:flex; gap:8px; flex-shrink:0; }

@@ -201,7 +201,7 @@ export interface LaunchRequest { requestId: string; kind: 'repository' | 'projec
 export interface DiscoveryCandidate { repositoryId: string; displayPath: string; label: string }
 export interface DiscoveryIssue { path: string; reason: string }
 export interface DiscoveryResult { rootPath: string; depth: number; candidates: DiscoveryCandidate[]; issues: DiscoveryIssue[]; truncated: boolean; visitedDirectories: number }
-export interface DiffRequest { repositoryId: string; snapshotId: string; fileId: string; context: 'staged' | 'unstaged' | 'commit' }
+export interface DiffRequest { repositoryId: string; snapshotId: string; fileId: string; context: 'staged' | 'unstaged' | 'commit' | 'comparison' }
 export interface RewriteRecord { recoveryId: string; phase: string; branch: string; originalHead: string; replacementHead: string | null; baseOid: string; treeOid: string; backupRef: string; replacementRef: string | null; commitOids: string[]; message: string; createdAt: string; error: string | null; canRecover: boolean }
 
 export interface UpdateCheck {
@@ -231,4 +231,15 @@ export interface PullPreview {
   incoming: number;
   local: number;
   fetchedAt: string;
+}
+
+export interface ComparisonCommits { entries: { oid: string; subject: string }[]; truncated: boolean }
+export interface RevisionComparison {
+  snapshotId: string;
+  baseOid: string;
+  targetOid: string;
+  mergeBase: string | null;
+  baseOnly: ComparisonCommits;
+  targetOnly: ComparisonCommits;
+  files: ChangedFile[];
 }

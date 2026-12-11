@@ -11,7 +11,7 @@ export function WorkingDiff({ request, displayPath, diff, active, blockedReason,
 }) {
   const root = useRef<HTMLElement>(null);
   const lastHunk = useRef<HTMLElement | null>(null);
-  const working = request.context !== 'commit';
+  const working = request.context === 'staged' || request.context === 'unstaged';
   const label = request.context === 'staged' ? 'Unstage hunk' : 'Stage hunk';
   const actions = diff?.kind === 'text' ? diff.hunkActions : undefined;
   const displayLimited = useMemo(() => diff?.kind === 'text' && (limitPatch(diff.text).limited || (diff.hunkActions?.kind === 'available'

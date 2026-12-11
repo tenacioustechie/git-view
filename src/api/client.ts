@@ -24,6 +24,7 @@ export const api = {
   getStashDetails: (repositoryId: string, listSnapshotId: string, entryId: string, section: T.StashSection) => invoke<T.CommitDetails>('get_stash_details', { repositoryId, listSnapshotId, entryId, section }),
   getHistory: (repositoryId: string, scope: string | null = null, snapshotId: string | null = null, cursor: string | null = null) => invoke<T.HistoryPage>('get_history', { repositoryId, scope, snapshotId, cursor }),
   searchHistory: (repositoryId: string, query: T.HistorySearch, scope: string | null = null, snapshotId: string | null = null, cursor: string | null = null) => invoke<T.HistoryPage>('search_history', { repositoryId, query, scope, snapshotId, cursor }),
+  compareRevisions: (repositoryId: string, base: string, target: string, sinceBase: boolean) => invoke<T.RevisionComparison>('compare_revisions', { repositoryId, base, target, sinceBase }),
   getCommit: (repositoryId: string, oid: string, parentOid: string | null = null) => invoke<T.CommitDetails>('get_commit', { repositoryId, oid, parentOid }),
   getDiff: (request: T.DiffRequest) => invoke<T.DiffResult>('get_diff', { request }),
   getFileHistory: (request: T.FileHistoryRequest) => invoke<T.FileHistoryPage>('get_file_history', { request }),

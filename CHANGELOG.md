@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Compare two branches, tags, or commits in History. Inspect unique commits and
+  changed files tip to tip or from their common ancestor.
+
 ## 0.4.0 — 2026-12-07
 
 - Repository refresh shows progress and keeps previous data available while

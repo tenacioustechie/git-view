@@ -1,5 +1,22 @@
 # Build status
 
+## 2026-12-11: revision comparison
+
+Windows working tree based on `fcfcff9`. The renderer suite passed 247 tests
+with `node node_modules/vitest/vitest.mjs run --reporter=dot`. The comparison
+regression verifies late response suppression, exact mode selection, and
+file filtering. The disposable Git fixture verifies pinned divergent tips,
+annotated tags, unique commits, patch direction, and merge-base semantics.
+The full locked Rust suite passed, and the final focused comparison test
+also passed with explicit comparison context and unrelated-root coverage.
+TypeScript, ESLint, strict Clippy with `native-smoke`, formatting, the
+production frontend build, and local documentation links passed.
+The first Windows desktop run hit the harness deadline after passing the
+comparison check. The standalone `scripts/windows-desktop-smoke.ps1` rerun
+passed all 69 checks, including the comparison of real diverged commits.
+Report: `.tools/GitViewNativeSmoke-1e099e2d22334877bfdf476fb4a9b1cd.json`.
+macOS and Linux were not exercised for this working tree.
+
 ## 2026-12-07: 0.4.0 release preparation
 
 Branch `release/0.4.0`, based on `2b1a7f1` (main after PR #9). The version is
