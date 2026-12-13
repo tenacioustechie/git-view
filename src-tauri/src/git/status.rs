@@ -356,7 +356,7 @@ impl GitEngine {
                 &repo.root,
                 &[
                     "for-each-ref",
-                    "--format=%(refname)%00%(objectname)%00%(*objectname)",
+                    "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(upstream)%00%(worktreepath)%00",
                     "refs/heads/",
                     "refs/remotes/",
                     "refs/tags/",
@@ -364,12 +364,21 @@ impl GitEngine {
             )
             .await?;
         let mut refs = Vec::new();
-        for line in bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
-            let fields = line.split(|b| *b == 0).collect::<Vec<_>>();
-            if fields.len() != 3 {
-                return Err(AppError::new("invalid_git_output", "Malformed ref record"));
+        let mut records = bytes.split(|b| *b == 0);
+        while let Some(name) = records.next() {
+            let name = name.strip_prefix(b"\n").unwrap_or(name);
+            if name.is_empty() {
+                break;
             }
-            let full_name = text(fields[0]);
+            let (Some(oid), Some(peeled), Some(upstream), Some(worktree)) = (
+                records.next(),
+                records.next(),
+                records.next(),
+                records.next(),
+            ) else {
+                return Err(AppError::new("invalid_git_output", "Malformed ref record"));
+            };
+            let full_name = text(name);
             let (kind, label) = if let Some(label) = full_name.strip_prefix("refs/heads/") {
                 ("local", label)
             } else if let Some(label) = full_name.strip_prefix("refs/remotes/") {
@@ -383,11 +392,13 @@ impl GitEngine {
             refs.push(GitRef {
                 label: label.to_string(),
                 kind: kind.into(),
-                oid: text(if fields[2].is_empty() {
-                    fields[1]
-                } else {
-                    fields[2]
-                }),
+                oid: text(if peeled.is_empty() { oid } else { peeled }),
+                upstream_ref: (!upstream.is_empty()).then(|| text(upstream)),
+                worktree_path: std::str::from_utf8(worktree)
+                    .ok()
+                    .filter(|path| !path.is_empty())
+                    .map(str::to_owned),
+                checked_out: !worktree.is_empty(),
                 full_name,
             });
         }

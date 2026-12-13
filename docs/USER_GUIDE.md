@@ -962,6 +962,16 @@ the switch or checkout.
 
 Expand **Switch branch**, select a local branch, choose **Preview switch**, and
 confirm the target. Git View rechecks repository state before execution.
+The selected branch shows its upstream. If another worktree has the branch
+checked out, **Open worktree** opens that checkout and **Preview switch** is
+unavailable. Refresh the repository after moving or removing a worktree.
+
+With local changes and a different local branch selected, enter a **Stash
+name**, select **Include untracked files** if untracked files are present, and
+choose **Preview stash and switch**. Review the stash scope and target, then
+choose **Run stash and switch**. Restore the saved entry separately from
+**Stashes**. If switching stops after the stash is saved, inspect the actual
+branch and working state and find the named entry in Stashes.
 Existing-branch switching rejects symbolic branch targets and targets occupied by
 another worktree, does not overwrite ignored files, and does not recursively
 update submodules. Hooks still run; if a switch fails or its resulting HEAD cannot

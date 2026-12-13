@@ -250,6 +250,14 @@ process-attempt order. A placeholder can replace any sensitive argument.
 
 ## Query commands
 
+The reviewed `stashAndSwitch` action accepts a status snapshot, exact local
+ref, stash message, and explicit untracked inclusion. The engine saves changes
+before switching and leaves the stash available if switching stops.
+
+`list_refs` reports optional `upstreamRef` and `worktreePath` fields plus
+`checkedOut` for ref occupancy. A checked-out ref can lack a navigable path
+when the path cannot be represented as UTF-8.
+
 `compare_revisions(repositoryId, base, target, sinceBase)` accepts full branch
 or tag refs or full commit IDs. It returns pinned endpoint IDs, a nullable
 unique merge-base ID, two bounded unique-commit lists, and changed files with

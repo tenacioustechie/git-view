@@ -152,7 +152,8 @@ export function App() {
     {project && <div className="group-container" hidden={repository !== null || discovery !== null}>
       <GroupView key={project.projectId} project={project} onOpenRepository={acceptRepository} onProjectChange={projectChanged} />
     </div>}
-    {repository && !discovery && <RepositoryView repository={repository} />}
+    {repository && !discovery && <RepositoryView repository={repository}
+      onOpenWorktree={path => { void reopen({ kind: 'repository', path, name: path }); }} />}
     {discovery && <DiscoveryView key={discovery.key} initialRoot={discovery.root} initialDepth={discovery.depth} onProjectCreated={acceptProject}
       onCancel={() => { navigationVersion.current++; setDiscovery(null); }} />}
     {!project && !repository && !discovery && <main className="welcome">

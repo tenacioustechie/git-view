@@ -41,6 +41,44 @@ async function openCheckout() {
 function select(branch = origin) { fireEvent.change(screen.getByLabelText('Remote branch'), { target: { value: JSON.stringify([branch.remoteId, branch.sourceRef]) } }); }
 
 describe('remote tracking checkout (mocked IPC)', () => {
+  it('requires explicit untracked inclusion and previews a named stash before switching', async () => {
+    mockStatus = { ...mockStatus, dirty: true, counts: { ...mockStatus.counts, untracked: 1 } };
+    vi.mocked(api.listRefs).mockResolvedValue([{ fullName: 'refs/heads/topic', label: 'topic', oid: origin.sourceOid, kind: 'local' }]);
+    render(<RepositoryView repository={repository} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Branch actions' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Switch branch…' }));
+    const select = screen.getByLabelText('Local branch');
+    await within(select).findByRole('option', { name: 'topic' });
+    fireEvent.change(select, { target: { value: 'refs/heads/topic' } });
+    fireEvent.change(screen.getByLabelText('Stash name'), { target: { value: 'Before topic' } });
+    const preview = screen.getByRole<HTMLButtonElement>('button', { name: 'Preview stash and switch' });
+    expect(preview.disabled).toBe(true);
+    fireEvent.click(screen.getByLabelText('Include untracked files'));
+    fireEvent.click(preview);
+    await screen.findByRole('dialog');
+    expect(api.planAction).toHaveBeenCalledWith(repository.repositoryId, {
+      kind: 'stashAndSwitch', statusSnapshotId: mockStatus.snapshotId, localRef: 'refs/heads/topic',
+      message: 'Before topic', includeUntracked: true,
+    });
+    expect(api.runAction).not.toHaveBeenCalled();
+  });
+  it('shows upstream and opens an occupied worktree without planning a switch', async () => {
+    const openWorktree = vi.fn();
+    vi.mocked(api.listRefs).mockResolvedValue([{ fullName: 'refs/heads/topic', label: 'topic',
+      oid: origin.sourceOid, kind: 'local', upstreamRef: 'refs/remotes/origin/topic',
+      checkedOut: true, worktreePath: '/fixture/linked checkout' }]);
+    render(<RepositoryView repository={repository} onOpenWorktree={openWorktree} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Branch actions' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Switch branch…' }));
+    const select = screen.getByLabelText('Local branch');
+    await within(select).findByRole('option', { name: 'topic' });
+    fireEvent.change(select, { target: { value: 'refs/heads/topic' } });
+    expect(screen.getByText('Upstream · refs/remotes/origin/topic')).toBeTruthy();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Preview switch' }).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Open worktree' }));
+    expect(openWorktree).toHaveBeenCalledWith('/fixture/linked checkout');
+    expect(api.planAction).not.toHaveBeenCalled();
+  });
   it('opens and focuses the shared branch filter and reviews the exact matching ref', async () => {
     vi.mocked(api.listRefs).mockResolvedValue([
       { fullName: 'refs/heads/feature/topic', label: 'feature/topic', oid: origin.sourceOid, kind: 'local' },

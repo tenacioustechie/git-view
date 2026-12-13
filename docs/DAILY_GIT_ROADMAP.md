@@ -54,7 +54,10 @@ Acceptance: inject a slow history read and observe status and changes becoming u
 
 The **Find branches…** toolbar action opens and filters the local and fetched
 remote selectors. Switch and tracking checkout reuse their existing reviews.
-Showing the upstream and worktree occupancy for every candidate remains open.
+Selecting a local branch shows its upstream and linked-worktree occupancy.
+An occupied branch offers **Open worktree** when Git View can open the path.
+**Stash and switch** is implemented for another existing local branch, with
+explicit inclusion of untracked files when present and separate stash restore.
 
 - Bring local and fetched remote refs into a searchable picker accessible from Changes and History. Show the current branch, each candidate's upstream and linked-worktree occupancy. Surface the existing tracking checkout and preserve its explicit destination preview.
 - For a dirty tree, offer **Stash and switch** first. Identify the stash and target, explain which changes will be saved, and make restoration a separate action. If the switch fails, show where the user is and keep the stash accessible. Add reviewed **Discard tracked changes and switch** as a separate slice for hard switching. Show affected staged and unstaged paths, recheck the target and changed files immediately before execution, and block untracked collisions. Leave ignored and untracked files outside the discard scope. Explain that discarded edits may be unrecoverable and report the actual state after a partial failure.
