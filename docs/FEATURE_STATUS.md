@@ -1,5 +1,11 @@
 # Feature status
 
+Branch picker coverage reviewed 11 December 2026 on the working tree based on
+`c56e00c`. It shows a selected local branch's upstream and linked-worktree
+occupancy, with direct navigation to an available worktree.
+Reviewed stash-and-switch can save changes before switching to a different
+existing local branch. The saved entry is restored separately.
+
 Revision comparison coverage reviewed 11 December 2026 on the working tree
 based on `fcfcff9`. History supports read-only tip-to-tip and common-ancestor
 file diffs, pinned revision IDs, and bounded unique-commit lists.
@@ -58,7 +64,7 @@ refer to the delivered runbook workflows on tested platforms.
 | Remotes | Fetch; single-repository pull that fetches, reviews and then rebases (default), merges or fast-forwards only, with conflicts stopping for the existing rebase/merge guidance; group pull in the same modes, fetched in preview, with conflicting members aborted back to their original commit and marked needs attention; explicit normal single-repository push, optional upstream setup; reviewed configured-upstream batch push | Parallel fetching for large group pull previews; editable per-member batch-push destinations; hosting integrations only if requested |
 | Repository Activity | Session operation history, diagnostics, redacted Git command steps for local switch, fetch and fast-forward pull | Additional actions and preflight steps; shell-specific copyable teaching commands |
 | Repository refresh | Visible progress, independently published reads, shared status and changes snapshot, and targeted retry after a failed read | Warm and cold desktop measurements on small and large repositories |
-| Branches | Searchable local and fetched remote branch selectors, local create/switch with previews, explicit remote tracking checkout, ordinary merge, squash merge from local or remote refs, reviewed single non-merge cherry-pick; guided linear rebase onto an existing local or fetched remote branch with Continue, reviewed Skip, Abort, backup and stopped-state guidance | Per-candidate upstream and occupancy display, dirty switching, integration-branch updates, merge-preserving or arbitrary interactive rebase; multi-commit and merge-commit cherry-pick excluded from A2 |
+| Branches | Searchable local and fetched remote branch selectors, local upstream and linked-worktree details, local create/switch with previews, explicit remote tracking checkout, ordinary merge, squash merge from local or remote refs, reviewed single non-merge cherry-pick; guided linear rebase onto an existing local or fetched remote branch with Continue, reviewed Skip, Abort, backup and stopped-state guidance | Dirty switching, integration-branch updates, merge-preserving or arbitrary interactive rebase; multi-commit and merge-commit cherry-pick excluded from A2 |
 | Groups | Versioned JSON, create/edit/save/save-as, labels, locate/remove/add, external-edit protection, state/branch/name filters, selection, batch fetch/pull (untracked-only members included); reviewed shared-local-branch switching (B1); progressive saved-project opening/refresh, bounded reads, stop/retry and generation guards (B2); reviewed configured-upstream push with pinned commits, independent outcomes, queued cancellation and fresh retries (B3) | Further large-group tuning; per-member switch targets/remote branch creation excluded from B1; editable per-member push destinations excluded from B3; create/save still wait for status |
 | Discovery | Bounded depth-controlled scanning, ordinary/linked worktree detection, reviewed new-project creation and draft additions, duplicate exclusion, partial-result warnings | No further discovery feature required by the current plan; nested/skipped paths require explicit addition |
 | Existing-commit squash | Consecutive linear tip selection, editable message, exact-tree replacement, backup refs, journal, guarded recovery including later file edits | No missing feature in the agreed initial Combine commits scope; arbitrary selections are outside this implementation |

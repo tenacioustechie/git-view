@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Stash and switch** saves reviewed working changes before switching to an
+  existing local branch. Restore the entry separately from Stashes.
+
+- The branch picker shows upstream and linked-worktree details for local
+  branches and can open an existing checkout.
+
 - Compare two branches, tags, or commits in History. Inspect unique commits and
   changed files tip to tip or from their common ancestor.
 

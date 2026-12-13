@@ -201,6 +201,12 @@ pub struct GitRef {
     pub label: String,
     pub oid: String,
     pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_path: Option<String>,
+    #[serde(default)]
+    pub checked_out: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -502,6 +508,12 @@ pub enum RepositoryAction {
         status_snapshot_id: String,
         local_ref: String,
     },
+    StashAndSwitch {
+        status_snapshot_id: String,
+        local_ref: String,
+        message: String,
+        include_untracked: bool,
+    },
     CheckoutRemoteBranch {
         status_snapshot_id: String,
         remote_id: String,
@@ -592,6 +604,7 @@ impl RepositoryAction {
             Self::CreateBranch { .. } => "createBranch",
             Self::CreateTag { .. } => "createTag",
             Self::SwitchBranch { .. } => "switchBranch",
+            Self::StashAndSwitch { .. } => "stashAndSwitch",
             Self::CheckoutRemoteBranch { .. } => "checkoutRemoteBranch",
             Self::Merge { .. } => "merge",
             Self::SquashMerge { .. } => "squashMerge",

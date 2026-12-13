@@ -102,6 +102,7 @@ export type RepositoryAction =
   | { kind: 'createBranch'; statusSnapshotId: SnapshotId; name: string; startOid: Oid; switchAfterCreate: boolean }
   | { kind: 'createTag'; commitSnapshotId: SnapshotId; targetOid: Oid; name: string; message: string }
   | { kind: 'switchBranch'; statusSnapshotId: SnapshotId; localRef: string }
+  | { kind: 'stashAndSwitch'; statusSnapshotId: SnapshotId; localRef: string; message: string; includeUntracked: boolean }
   | { kind: 'checkoutRemoteBranch'; statusSnapshotId: SnapshotId; remoteId: string; sourceRef: string; name: string }
   | { kind: 'merge' | 'squashMerge'; statusSnapshotId: SnapshotId; sourceRef: string }
   | { kind: 'continueMerge' | 'abortMerge'; statusSnapshotId: SnapshotId }
@@ -172,7 +173,10 @@ export interface OperationResult {
 export interface RepositoryOpen { repositoryId: string; displayPath: string; status: RepositoryStatus }
 export interface Changes { snapshotId: string; files: ChangedFile[] }
 export interface WorkingTree { status: RepositoryStatus; changes: Changes }
-export interface GitRef { fullName: string; label: string; oid: string; kind: 'local' | 'remote' | 'tag' | 'head' }
+export interface GitRef {
+  fullName: string; label: string; oid: string; kind: 'local' | 'remote' | 'tag' | 'head';
+  upstreamRef?: string; worktreePath?: string; checkedOut?: boolean;
+}
 export interface Remote { id: string; name: string; defaultFetch: boolean; defaultPush: boolean; destinationRef: string | null }
 export interface RemoteCheckoutTarget { remoteId: string; remoteName: string; sourceRef: string; sourceOid: string; upstreamRef: string; suggestedName: string }
 export interface RemoteBranchIssue { sourceRef: string; reason: string }

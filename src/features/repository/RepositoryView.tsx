@@ -31,10 +31,10 @@ const terminal = (operation: OperationResult) => !['queued', 'running'].includes
 const isCherryAction = (kind: string) => ['cherryPick', 'continueCherryPick', 'abortCherryPick', 'skipCherryPick'].includes(kind);
 const isRebaseAction = (kind: string) => ['startRebase', 'continueRebase', 'abortRebase', 'skipRebase'].includes(kind);
 const isHunkAction = (kind: string) => kind === 'stageHunk' || kind === 'unstageHunk';
-const isStashAction = (kind: string) => ['createStash', 'applyStash', 'deleteStash', 'finalizeStashDelete'].includes(kind);
+const isStashAction = (kind: string) => ['createStash', 'applyStash', 'deleteStash', 'finalizeStashDelete', 'stashAndSwitch'].includes(kind);
 const isTagAction = (kind: string) => kind === 'createTag';
 const actionLabels: Record<string, string> = { createTag: 'create local tag', createStash: 'create stash', applyStash: 'apply stash', deleteStash: 'delete stash', finalizeStashDelete: 'finalize stash deletion', cherryPick: 'cherry-pick', continueCherryPick: 'continue cherry-pick', abortCherryPick: 'abort cherry-pick', skipCherryPick: 'skip empty cherry-pick', startRebase: 'rebase branch', continueRebase: 'continue rebase', abortRebase: 'abort rebase', skipRebase: 'skip commit' };
-const actionLabel = (kind: string) => actionLabels[kind] ?? kind;
+const actionLabel = (kind: string) => kind === 'stashAndSwitch' ? 'stash and switch' : actionLabels[kind] ?? kind;
 const pullRunLabels: Record<PullMode, string> = { rebase: 'Rebase onto upstream', merge: 'Merge upstream', fastForward: 'Fast-forward' };
 function pullResult(preview: PullPreview) {
   const upstream = preview.upstreamRef.replace(/^refs\/remotes\//, '');
@@ -48,7 +48,7 @@ type RepositoryRead = keyof typeof readLabels;
 type ReadState = { state: 'pending' } | { state: 'ready'; completedAt: number } | { state: 'failed'; message: string; completedAt: number };
 const repositoryReads = Object.keys(readLabels) as RepositoryRead[];
 const pendingReads: Record<RepositoryRead, ReadState> = { workingTree: { state: 'pending' }, refs: { state: 'pending' }, remotes: { state: 'pending' }, history: { state: 'pending' } };
-const refActions = ['switchBranch', 'checkoutRemoteBranch', 'merge', 'squashMerge', 'startRebase'];
+const refActions = ['switchBranch', 'stashAndSwitch', 'checkoutRemoteBranch', 'merge', 'squashMerge', 'startRebase'];
 const remoteActions = ['fetch', 'push', 'checkoutRemoteBranch'];
 
 function recordTiming(step: string, start: number, end = performance.now()) {
@@ -58,11 +58,11 @@ function recordTiming(step: string, start: number, end = performance.now()) {
 }
 
 type Planned = { plan: Extract<RepositoryActionPlan, { kind: 'eligible' }>; action: RepositoryAction; cherryMarkerOnly?: boolean };
-export function RepositoryView(props: { repository: RepositoryOpen; onBack?: () => void }) {
+export function RepositoryView(props: { repository: RepositoryOpen; onBack?: () => void; onOpenWorktree?: (path: string) => void }) {
   return <RepositoryScreen key={props.repository.repositoryId} {...props} />;
 }
 
-function RepositoryScreen({ repository, onBack }: { repository: RepositoryOpen; onBack?: () => void }) {
+function RepositoryScreen({ repository, onBack, onOpenWorktree }: { repository: RepositoryOpen; onBack?: () => void; onOpenWorktree?: (path: string) => void }) {
   const id = repository.repositoryId;
   const view = useViewPreferences();
   const { preferences } = view;
@@ -112,10 +112,15 @@ function RepositoryScreen({ repository, onBack }: { repository: RepositoryOpen; 
   const [branchTarget, setBranchTarget] = useState('');
   const [comparisonTarget, setComparisonTarget] = useState<string | null>(null);
   const [branchQuery, setBranchQuery] = useState('');
+  const [switchStashName, setSwitchStashName] = useState('');
+  const [switchStashUntracked, setSwitchStashUntracked] = useState(false);
   const branchFilter = branchQuery.trim().toLowerCase();
   const matchesBranch = (...fields: string[]) => fields.some(field => field.toLowerCase().includes(branchFilter));
   const localBranches = refs.filter(ref => ref.kind === 'local' && matchesBranch(ref.label, ref.fullName));
   const selectedLocalBranch = localBranches.find(ref => ref.fullName === branchTarget);
+  const occupiedBranch = selectedLocalBranch?.checkedOut && !(status.head.kind === 'branch' &&
+    selectedLocalBranch.fullName === `refs/heads/${status.head.name}`);
+  const occupiedPath = occupiedBranch ? selectedLocalBranch?.worktreePath : undefined;
   const [mergeSource, setMergeSource] = useState('');
   const [showCombine, setShowCombine] = useState(false);
   const [showStashes, setShowStashes] = useState(false);
@@ -543,10 +548,28 @@ function RepositoryScreen({ repository, onBack }: { repository: RepositoryOpen; 
           <label>Local branch<select value={selectedLocalBranch?.fullName ?? ''} onChange={event => setBranchTarget(event.target.value)}>
             <option value="">Choose branch</option>{localBranches.map(ref => <option key={ref.fullName} value={ref.fullName}>{ref.label}</option>)}
           </select></label>
+          {selectedLocalBranch && <p>Upstream · {selectedLocalBranch.upstreamRef ?? 'None configured'}</p>}
+          {occupiedBranch && <div>
+            <p>Checked out in another worktree{occupiedPath && ` · ${occupiedPath}`}</p>
+            {onOpenWorktree && occupiedPath && <button type="button" disabled={active || refsStale}
+              onClick={() => onOpenWorktree(occupiedPath)}>Open worktree</button>}
+          </div>}
           {branchFilter && !localBranches.length && <p>No matching local branches.</p>}
           <button title={status.gitState !== 'idle' ? 'Finish the current Git operation before switching branches.' : undefined}
-            disabled={active || workingTreeStale || refsStale || status.gitState !== 'idle' || !selectedLocalBranch}
+            disabled={active || workingTreeStale || refsStale || status.gitState !== 'idle' || !selectedLocalBranch || occupiedBranch}
             onClick={() => { if (selectedLocalBranch) void act({ kind: 'switchBranch', statusSnapshotId: status.snapshotId, localRef: selectedLocalBranch.fullName }, true); }}>Preview switch</button>
+          {status.dirty && selectedLocalBranch && !occupiedBranch &&
+            !(status.head.kind === 'branch' && selectedLocalBranch.fullName === `refs/heads/${status.head.name}`) &&
+            <section aria-label="Stash and switch">
+              <label>Stash name<input value={switchStashName} onChange={event => setSwitchStashName(event.target.value)} /></label>
+              <label><input type="checkbox" checked={switchStashUntracked} onChange={event => setSwitchStashUntracked(event.target.checked)} /> Include untracked files</label>
+              {status.counts.untracked > 0 && <p>Include untracked files or move them before switching.</p>}
+              <button disabled={active || workingTreeStale || refsStale || status.gitState !== 'idle' || !switchStashName.trim()
+                || (status.counts.untracked > 0 && !switchStashUntracked)} onClick={() => {
+                void act({ kind: 'stashAndSwitch', statusSnapshotId: status.snapshotId, localRef: selectedLocalBranch.fullName,
+                  message: switchStashName.trim(), includeUntracked: switchStashUntracked }, true);
+              }}>Preview stash and switch</button>
+            </section>}
         </details>
         <RemoteCheckout repositoryId={id} status={status} refs={refs} active={active || workingTreeStale || refsStale || remotesStale} refreshVersion={refreshVersion}
           matchesBranch={matchesBranch} onPlan={action => { void act(action, true); }} onSwitch={localRef => {

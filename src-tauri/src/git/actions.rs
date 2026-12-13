@@ -83,6 +83,7 @@ impl GitEngine {
         let mut pull = None;
         let finish_squash = matches!(action, RepositoryAction::Commit { .. })
             && status.git_state == GitState::SquashMerge;
+        let mut switch_stash_args = None;
         let snapshot_id = match &action {
             RepositoryAction::Stage { snapshot_id, .. }
             | RepositoryAction::Unstage { snapshot_id, .. } => Some(snapshot_id),
@@ -99,6 +100,9 @@ impl GitEngine {
                 status_snapshot_id, ..
             }
             | RepositoryAction::SwitchBranch {
+                status_snapshot_id, ..
+            }
+            | RepositoryAction::StashAndSwitch {
                 status_snapshot_id, ..
             }
             | RepositoryAction::CheckoutRemoteBranch {
@@ -466,8 +470,44 @@ impl GitEngine {
                 ));
                 remote_checkout = Some(checkout);
             }
-            RepositoryAction::SwitchBranch { local_ref, .. } => {
-                self.require_clean(status)?;
+            RepositoryAction::SwitchBranch { local_ref, .. }
+            | RepositoryAction::StashAndSwitch { local_ref, .. } => {
+                if let RepositoryAction::StashAndSwitch {
+                    status_snapshot_id,
+                    message,
+                    include_untracked,
+                    ..
+                } = &action
+                {
+                    if matches!(&status.head, Head::Branch { name, .. } if *local_ref == format!("refs/heads/{name}"))
+                    {
+                        return Err(AppError::new(
+                            "invalid_ref",
+                            "Select a different local branch.",
+                        ));
+                    }
+                    if status.counts.untracked > 0 && !include_untracked {
+                        return Err(AppError::new(
+                            "dirty",
+                            "Include untracked files or move them before stashing and switching.",
+                        ));
+                    }
+                    let (_, stash_args, description) = self
+                        .prepare_stash(
+                            &repo,
+                            status,
+                            &RepositoryAction::CreateStash {
+                                status_snapshot_id: status_snapshot_id.clone(),
+                                message: message.clone(),
+                                include_untracked: *include_untracked,
+                            },
+                        )
+                        .await?;
+                    switch_stash_args = Some(stash_args);
+                    summary = Some(description);
+                } else {
+                    self.require_clean(status)?;
+                }
                 let refs = self.list_refs(repository_id).await?;
                 let selected = refs
                     .iter()
@@ -523,7 +563,15 @@ impl GitEngine {
                     Head::Detached { oid } => format!("detached HEAD at {oid}"),
                     Head::Unborn { name } => format!("unborn {name}"),
                 };
-                summary = Some(format!("Switch from {source} to {} at {}. No fetch, pull, branch creation or automatic stash.", selected.full_name, selected.oid));
+                let switch = format!(
+                    "Switch from {source} to {} at {}.",
+                    selected.full_name, selected.oid
+                );
+                summary = Some(if let Some(stash) = summary {
+                    format!("{stash} Then {switch} The stash stays saved. Restore it separately from Stashes.")
+                } else {
+                    format!("{switch} No fetch, pull, branch creation or automatic stash.")
+                });
                 destination = Some(selected.full_name.clone());
                 target_ref = Some((selected.full_name.clone(), selected.oid.clone()));
             }
@@ -825,7 +873,7 @@ impl GitEngine {
             fingerprint: snapshot_id.map(|_| observed.fingerprint),
             config_fingerprint,
             target_ref,
-            head_guard: None,
+            head_guard: switch_stash_args.as_ref().map(|_| status.head.clone()),
             squash_start,
             finish_squash,
             rewrite,
@@ -833,6 +881,7 @@ impl GitEngine {
             cherry,
             rebase,
             stash,
+            switch_stash_args,
             hunk,
             tag,
             pull,
@@ -918,8 +967,12 @@ impl GitEngine {
                 ));
             }
         }
+        let switches_branch = matches!(
+            plan.action,
+            RepositoryAction::SwitchBranch { .. } | RepositoryAction::StashAndSwitch { .. }
+        );
         if let Some((reference, oid)) = &plan.target_ref {
-            if matches!(plan.action, RepositoryAction::SwitchBranch { .. }) {
+            if switches_branch {
                 let symbolic = self
                     .runner
                     .run(
@@ -942,6 +995,63 @@ impl GitEngine {
             }
         }
         check_canceled()?;
+        if let Some(stash_args) = &plan.switch_stash_args {
+            let (reference, oid) = plan
+                .target_ref
+                .as_ref()
+                .expect("stash and switch has a target");
+            let worktrees = self
+                .runner
+                .read(
+                    &plan.repository.root,
+                    &["worktree", "list", "--porcelain", "-z"],
+                )
+                .await?;
+            let branch = format!("branch {reference}");
+            if worktrees
+                .split(|byte| *byte == 0)
+                .any(|field| field == branch.as_bytes())
+            {
+                return Err(AppError::new("precondition_changed", "The target branch is now checked out in another worktree. No stash was created."));
+            }
+            let mut stash_plan = plan.clone();
+            stash_plan.args.clone_from(stash_args);
+            self.execute_stash(&stash_plan, &stash::StashPlan::Create, &canceled)
+                .await?;
+            let verified = async {
+                let after = self.observe(&plan.repository).await?;
+                let after = after.status.as_ref().unwrap();
+                self.require_clean(after)?;
+                if Some(&after.head) != plan.head_guard.as_ref() {
+                    return Err(AppError::new(
+                        "precondition_changed",
+                        "HEAD changed after the stash was saved.",
+                    ));
+                }
+                let symbolic = self
+                    .runner
+                    .run(
+                        &plan.repository.root,
+                        &runner::args(&["symbolic-ref", "-q", reference]),
+                        None,
+                        false,
+                        runner::STRUCTURED_LIMIT,
+                    )
+                    .await?;
+                if symbolic.code != 1
+                    || self.resolve_commit(&plan.repository, reference).await? != *oid
+                    || self.config_fingerprint(&plan.repository).await? != plan.config_fingerprint
+                {
+                    return Err(AppError::new(
+                        "precondition_changed",
+                        "The reviewed target or Git configuration changed.",
+                    ));
+                }
+                check_canceled()
+            }
+            .await;
+            verified.map_err(|error| AppError::new("stash_switch_stopped", format!("The stash was saved. Switch did not run. Find the saved entry in Stashes. {}", error.message)))?;
+        }
         if let Some(rewrite) = &plan.rewrite {
             return Box::pin(self.execute_rewrite(&plan.repository, rewrite, &canceled)).await;
         }
@@ -971,7 +1081,9 @@ impl GitEngine {
             merge::write_squash(&plan.repository, state)?;
         }
         let recorded_command = match plan.action {
-            RepositoryAction::SwitchBranch { .. } => Some(runner::RecordedCommand::SwitchBranch),
+            RepositoryAction::SwitchBranch { .. } | RepositoryAction::StashAndSwitch { .. } => {
+                Some(runner::RecordedCommand::SwitchBranch)
+            }
             RepositoryAction::Fetch { .. } => Some(runner::RecordedCommand::Fetch),
             RepositoryAction::Pull { mode: None, .. } => {
                 Some(runner::RecordedCommand::FastForwardPull)
@@ -1014,9 +1126,10 @@ impl GitEngine {
                 error.code="outcome_uncertain".into();
                 error.message=format!("Push returned an error. Inspect the remote branch before retrying; a connection or hook failure does not prove that the remote was unchanged. {}", error.message);
             }
-            if matches!(plan.action, RepositoryAction::SwitchBranch { .. }) {
+            if switches_branch {
                 error.code="outcome_uncertain".into();
-                error.message=format!("Switch returned an error and may already have changed HEAD or files (for example, before a hook failed). Refresh and inspect before retrying. {}", error.message);
+                let saved = if plan.switch_stash_args.is_some() { "The stash remains saved. " } else { "" };
+                error.message=format!("{saved}Switch returned an error and may already have changed HEAD or files (for example, before a hook failed). Refresh and inspect before retrying. {}", error.message);
             }
             if let Some(paths) = &overwrite_paths {
                 error.code="untracked_would_be_overwritten".into();
@@ -1054,7 +1167,9 @@ impl GitEngine {
                 return Err(error);
             }
         };
-        if let RepositoryAction::SwitchBranch { local_ref, .. } = &plan.action {
+        if let RepositoryAction::SwitchBranch { local_ref, .. }
+        | RepositoryAction::StashAndSwitch { local_ref, .. } = &plan.action
+        {
             let observed = self.observe(&plan.repository).await.map_err(|error| AppError::new("outcome_uncertain", format!("Switch completed, but the resulting repository state could not be verified. Refresh and inspect before retrying. {}", error.message)))?;
             let expected = plan.target_ref.as_ref().map(|(_, oid)| oid);
             if !matches!(&observed.status.as_ref().unwrap().head, Head::Branch { name, oid } if format!("refs/heads/{name}") == *local_ref && Some(oid) == expected)

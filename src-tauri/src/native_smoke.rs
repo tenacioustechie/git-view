@@ -1413,6 +1413,14 @@ pub async fn native_smoke_history_search_case(
     commit(&path, "Literal [a.b] search outside scope");
     let other = git(&path, &["rev-parse", "HEAD"]);
     git(&path, &["switch", "main"]);
+    let linked = f._root.path().join("history linked worktree");
+    git(
+        &path,
+        &["worktree", "add", linked.to_str().unwrap(), "side"],
+    );
+    git(&path, &["branch", "--set-upstream-to=main", "side"]);
+    git(&path, &["branch", "stash-target", "side"]);
+    std::fs::write(linked.join("search.txt"), "linked working change\n").unwrap();
     let opened = state.engine.open_repository(&path).await?;
     state.launches.push(LaunchRequest {
         scan_depth: None,

@@ -104,6 +104,7 @@ pub struct PreparedAction {
     pub(crate) cherry: Option<cherry_pick::CherryPlan>,
     pub(crate) rebase: Option<rebase::RebasePlan>,
     pub(crate) stash: Option<stash::StashPlan>,
+    pub(crate) switch_stash_args: Option<Vec<OsString>>,
     pub(crate) hunk: Option<hunks::HunkPlan>,
     pub(crate) tag: Option<tags::TagPlan>,
     pub(crate) pull: Option<PullPreview>,

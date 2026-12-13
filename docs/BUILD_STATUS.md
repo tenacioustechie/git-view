@@ -1,5 +1,37 @@
 # Build status
 
+## 2026-12-11: Git View 0.5.0 release draft
+
+Tag `v0.5.0` points to `69a31ec`, the release preparation commit based on
+merged PR #11 at `56bd1ed`. [Tag CI](https://github.com/tenacioustechie/git-view/actions/runs/48747608179)
+passed all four package jobs and assembled the draft. Downloaded packages and
+manifests matched all nine SHA-256 entries. Downloaded installer acceptance
+remains open. The draft contains revision comparison.
+
+## Stash and switch
+
+Windows working tree based on `56bd1ed`. TypeScript, ESLint, strict Clippy,
+formatting, and 249 renderer tests passed. The focused disposable Git tests
+passed for explicit untracked inclusion, stale target rejection, exact saved
+index and working contents, and retaining the stash when an ignored path
+blocks checkout. All 71 native Windows checks passed, including reviewed
+switching and verifying that the named stash remains saved. Report
+`.tools/GitViewNativeSmoke-0caaeb1a365848d9b8e2463bf49ca3a2.json`.
+macOS and Linux were not exercised for this working tree.
+
+## Branch picker upstream and linked worktrees
+
+Windows working tree based on revision comparison commit `c56e00c`.
+`cargo test --locked --manifest-path src-tauri/Cargo.toml --test git_engine`
+passed 30 tests, with one opt-in performance test ignored.
+`node node_modules/vitest/vitest.mjs run --reporter=dot` passed 248 tests.
+The new fixtures verify upstream and occupancy against an actual worktree
+and exercise the renderer's Open worktree action and switch guard.
+All 70 native Windows smoke checks passed, including opening a real linked
+checkout from the branch picker. Local report
+`.tools/GitViewNativeSmoke-d4647d5d243e4a0d956f4f546bccc183.json`.
+macOS and Linux were not exercised for these branch-picker changes.
+
 ## 2026-12-11: revision comparison
 
 Windows working tree based on `fcfcff9`. The renderer suite passed 247 tests

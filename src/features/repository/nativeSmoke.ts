@@ -716,6 +716,46 @@ async function runHistorySearchSmoke(checks: string[]) {
   await until('clear search restores ordinary DAG', () => repository.querySelector('[aria-label="Commit history"] .history-row svg'));
   assert(query.value === '' && !repository.querySelector('[aria-label="Search results"]'), 'Clear must reset query and filtered history');
   checks.push('Native author, full-message body and abbreviated OID searches returned exact commits; no-match state was explicit and Clear restored ordinary history DAG');
+  await click('Branch actions', repository);
+  await click('Switch branch…', repository);
+  const branch = await until('linked branch candidate', () => {
+    const select = repository.querySelector<HTMLSelectElement>('.switch-controls select');
+    return select && [...select.options].some(option => option.value === 'refs/heads/side') ? select : null;
+  });
+  branch.value = 'refs/heads/side';
+  branch.dispatchEvent(new Event('change', { bubbles: true }));
+  const controls = branch.closest('details')!;
+  await until('occupied branch metadata', () => controls.textContent?.includes('Upstream · refs/heads/main'));
+  assert([...controls.querySelectorAll('button')].find(button => button.textContent === 'Preview switch')?.disabled,
+    'Occupied branch must block switch preview');
+  await click('Open worktree', controls);
+  await until('linked worktree opens', () => document.querySelector('.repository-title strong')?.textContent === 'history linked worktree');
+  checks.push('Native branch picker showed upstream and occupancy and opened the linked checkout');
+  const linked = await region('Repository');
+  const linkedPath = linked.querySelector('.repository-title strong')?.getAttribute('title');
+  assert(linkedPath, 'Linked checkout must expose its path');
+  const opened = await api.openRepository(linkedPath);
+  await click('Branch actions', linked);
+  await click('Switch branch…', linked);
+  const switchTarget = await until('stash target candidate', () => {
+    const select = linked.querySelector<HTMLSelectElement>('.switch-controls select');
+    return select && [...select.options].some(option => option.value === 'refs/heads/stash-target') ? select : null;
+  });
+  switchTarget.value = 'refs/heads/stash-target';
+  switchTarget.dispatchEvent(new Event('change', { bubbles: true }));
+  const stashSwitch = await region('Stash and switch');
+  type(stashSwitch.querySelector('input')!, 'Native stash before switch');
+  await click('Preview stash and switch', stashSwitch);
+  const stashReview = await until('stash and switch review', () => linked.querySelector<HTMLDialogElement>('dialog[open]'));
+  assert(stashReview.textContent?.includes('Native stash before switch') && stashReview.textContent.includes('refs/heads/stash-target'),
+    'Review must identify the stash and destination');
+  const switched = await operation('stashAndSwitch', opened.repositoryId, () => click('Run stash and switch', stashReview));
+  assert(switched.state === 'succeeded', switched.error?.message ?? 'Native stash and switch failed');
+  const after = await api.getStatus(opened.repositoryId);
+  assert(after.head.kind === 'branch' && after.head.name === 'stash-target' && !after.dirty, 'Expected a clean checkout of the reviewed target');
+  const stashes = await api.listStashes(opened.repositoryId);
+  assert(stashes.entries.some(entry => entry.message.includes('Native stash before switch')), 'The named stash must remain available');
+  checks.push('Native stash and switch reviewed the exact destination and retained the named stash after switching');
 }
 
 async function runRemoteCheckoutSmoke(checks: string[]) {

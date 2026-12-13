@@ -78,6 +78,127 @@ fn write(path: &Path, name: &str, body: &str) {
 }
 
 #[tokio::test]
+async fn stash_and_switch_keeps_the_named_stash_and_rechecks_target() {
+    let dir = repo();
+    let path = dir.path();
+    write(path, "tracked", "base\n");
+    commit(path, "base");
+    git(path, &["branch", "target"]);
+    write(path, "tracked", "staged\n");
+    git(path, &["add", "tracked"]);
+    write(path, "tracked", "unstaged\n");
+    write(path, "untracked", "new\n");
+    let engine = GitEngine::isolated();
+    let id = engine.open_repository(path).await.unwrap().repository_id;
+    let status = engine.get_status(&id).await.unwrap();
+    let action = |include_untracked| RepositoryAction::StashAndSwitch {
+        status_snapshot_id: status.snapshot_id.clone(),
+        local_ref: "refs/heads/target".into(),
+        message: "WIP before target".into(),
+        include_untracked,
+    };
+    assert!(engine.prepare_action(&id, action(false)).await.is_err());
+    let plan = engine.prepare_action(&id, action(true)).await.unwrap();
+    git(path, &["branch", "-D", "target"]);
+    assert!(engine.execute(&plan).await.is_err());
+    assert!(git(path, &["stash", "list"]).is_empty());
+    assert_eq!(
+        std::fs::read_to_string(path.join("tracked")).unwrap(),
+        "unstaged\n"
+    );
+    git(path, &["branch", "target"]);
+    let plan = engine.prepare_action(&id, action(true)).await.unwrap();
+    engine.execute(&plan).await.unwrap();
+    assert_eq!(git(path, &["branch", "--show-current"]), "target");
+    assert_eq!(
+        git(path, &["stash", "list", "--format=%gs"]),
+        "On main: WIP before target"
+    );
+    assert_eq!(git(path, &["show", "stash@{0}^2:tracked"]), "staged");
+    assert_eq!(git(path, &["show", "stash@{0}:tracked"]), "unstaged");
+    assert_eq!(git(path, &["show", "stash@{0}^3:untracked"]), "new");
+    assert!(git(path, &["status", "--porcelain"]).is_empty());
+}
+
+#[tokio::test]
+async fn stash_and_switch_keeps_stash_when_ignored_file_blocks_checkout() {
+    let dir = repo();
+    let path = dir.path();
+    write(path, "tracked", "base\n");
+    commit(path, "base");
+    git(path, &["switch", "-c", "target"]);
+    write(path, "collision", "committed target\n");
+    commit(path, "target adds file");
+    git(path, &["switch", "main"]);
+    write(path, ".git/info/exclude", "collision\n");
+    write(path, "collision", "private ignored contents\n");
+    write(path, "tracked", "edited\n");
+    let engine = GitEngine::isolated();
+    let id = engine.open_repository(path).await.unwrap().repository_id;
+    let status = engine.get_status(&id).await.unwrap();
+    let plan = engine
+        .prepare_action(
+            &id,
+            RepositoryAction::StashAndSwitch {
+                status_snapshot_id: status.snapshot_id,
+                local_ref: "refs/heads/target".into(),
+                message: "Keep this stash".into(),
+                include_untracked: false,
+            },
+        )
+        .await
+        .unwrap();
+    let error = engine.execute(&plan).await.err().unwrap();
+    assert!(error.message.contains("stash remains saved"));
+    assert_eq!(git(path, &["branch", "--show-current"]), "main");
+    assert_eq!(git(path, &["show", "stash@{0}:tracked"]), "edited");
+    assert_eq!(
+        std::fs::read_to_string(path.join("collision")).unwrap(),
+        "private ignored contents\n"
+    );
+}
+
+#[tokio::test]
+async fn branch_refs_report_upstream_and_linked_worktree() {
+    let dir = repo();
+    write(dir.path(), "base", "base\n");
+    commit(dir.path(), "base");
+    let linked = tempfile::tempdir().unwrap();
+    let path = linked.path().join("linked checkout");
+    git(
+        dir.path(),
+        &["worktree", "add", "-b", "topic", path.to_str().unwrap()],
+    );
+    git(dir.path(), &["branch", "--set-upstream-to=main", "topic"]);
+    let engine = GitEngine::isolated();
+    let id = engine
+        .open_repository(dir.path())
+        .await
+        .unwrap()
+        .repository_id;
+    let refs = engine.list_refs(&id).await.unwrap();
+    let topic = refs
+        .iter()
+        .find(|reference| reference.label == "topic")
+        .unwrap();
+    assert_eq!(topic.upstream_ref.as_deref(), Some("refs/heads/main"));
+    assert!(topic.checked_out);
+    assert!(topic
+        .worktree_path
+        .as_deref()
+        .unwrap()
+        .ends_with("linked checkout"));
+    git(dir.path(), &["worktree", "remove", path.to_str().unwrap()]);
+    let refs = engine.list_refs(&id).await.unwrap();
+    let topic = refs
+        .iter()
+        .find(|reference| reference.label == "topic")
+        .unwrap();
+    assert!(!topic.checked_out);
+    assert!(topic.worktree_path.is_none());
+}
+
+#[tokio::test]
 async fn revision_comparison_pins_diverged_tips_and_supports_merge_base_diff() {
     let dir = repo();
     let path = dir.path();
