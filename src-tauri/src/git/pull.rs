@@ -243,10 +243,16 @@ impl GitEngine {
             .to_owned();
         let head = &target.head_oid;
         if self.is_ancestor(repo, &upstream_oid, head).await? {
+            let relationship = if *head == upstream_oid {
+                "Both tips are equal.".to_owned()
+            } else {
+                let ahead = self.count(repo, &format!("{upstream_oid}..{head}")).await?;
+                format!("The local branch is {ahead} commit(s) ahead. Its commits are retained.")
+            };
             return Err(AppError::new(
                 "already_up_to_date",
                 format!(
-                    "{} already includes {short}. Nothing to pull.",
+                    "{} already includes {short}. Nothing to pull. {relationship}",
                     target.branch
                 ),
             ));

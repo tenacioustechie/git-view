@@ -972,6 +972,15 @@ choose **Preview stash and switch**. Review the stash scope and target, then
 choose **Run stash and switch**. Restore the saved entry separately from
 **Stashes**. If switching stops after the stash is saved, inspect the actual
 branch and working state and find the named entry in Stashes.
+
+For a branch you return to regularly, open **Branch actions → Switch to and
+update integration branch…**. Select the local branch and use **Remember
+integration branch** to save the choice for that checkout. If the branch is
+elsewhere, review switching or open its existing worktree first. Once the
+selected branch is checked out with an upstream, choose **Fetch and review
+integration update**. The default mode is **Fast-forward only**. For divergent
+histories, choose merge or rebase and review the resulting plan before running
+it. If the local branch is missing, use **Check out remote branch** first.
 Existing-branch switching rejects symbolic branch targets and targets occupied by
 another worktree, does not overwrite ignored files, and does not recursively
 update submodules. Hooks still run; if a switch fails or its resulting HEAD cannot

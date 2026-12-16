@@ -179,15 +179,15 @@ async fn behind_only_fast_forwards_in_every_mode_after_fetching_in_preview() {
 #[tokio::test]
 async fn nothing_to_pull_and_fast_forward_only_divergence_are_blocked() {
     let f = fixture().await;
-    assert_eq!(
-        plan(&f, PullMode::Rebase).await.err().unwrap().code,
-        "already_up_to_date"
-    );
+    let equal = plan(&f, PullMode::Rebase).await.err().unwrap();
+    assert_eq!(equal.code, "already_up_to_date");
+    assert!(equal.message.contains("Both tips are equal"));
     local_commit(&f, "mine", "local\n");
-    assert_eq!(
-        plan(&f, PullMode::Merge).await.err().unwrap().code,
-        "already_up_to_date"
-    );
+    let before = head(f.clone.path());
+    let ahead = plan(&f, PullMode::Merge).await.err().unwrap();
+    assert_eq!(ahead.code, "already_up_to_date");
+    assert!(ahead.message.contains("1 commit(s) ahead"));
+    assert_eq!(head(f.clone.path()), before);
     upstream_commit(&f, "incoming", "remote\n");
     let error = plan(&f, PullMode::FastForward).await.err().unwrap();
     assert_eq!(error.code, "diverged");

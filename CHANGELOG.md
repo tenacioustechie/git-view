@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Remember an integration branch per checkout and review its update after
+  switching to it.
+
 - **Stash and switch** saves reviewed working changes before switching to an
   existing local branch. Restore the entry separately from Stashes.
 
