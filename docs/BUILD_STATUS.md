@@ -1,5 +1,19 @@
 # Build status
 
+## 2026-12-13: integration branch update
+
+Windows working tree based on `e02360b`. TypeScript, ESLint, formatting,
+the production frontend build, and all 250 renderer tests passed.
+The integration-branch renderer regression checks saved selection, blocks
+updates to a branch that is not checked out, and verifies that the fetched
+review does not immediately run the update. The pull-mode suite covers
+equal, ahead-only, behind-only, divergent and stale-upstream outcomes.
+All nine pull-mode tests and strict Clippy passed. All 72 native Windows
+desktop checks passed, including a real fetch reporting equal tips without
+changing HEAD. Report
+`.tools/GitViewNativeSmoke-c3e907d26f5142a48acd123d3a3ee3be.json`.
+macOS and Linux were not exercised for this slice.
+
 ## 2026-12-11: Git View 0.5.0 release draft
 
 Tag `v0.5.0` points to `69a31ec`, the release preparation commit based on

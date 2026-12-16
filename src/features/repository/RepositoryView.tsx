@@ -14,7 +14,7 @@ import { ChangesWorkspace } from './ChangesWorkspace';
 import { CommitFiles } from './CommitFiles';
 import { ToolbarPopover } from '../../app/ToolbarPopover';
 import { Icon } from '../../app/Icon';
-import { useViewPreferences, PANEL_LIMITS } from './useViewPreferences';
+import { useViewPreferences, PANEL_LIMITS, VIEW_STORAGE_KEY } from './useViewPreferences';
 import { ViewPreferencesMenu } from './ViewPreferencesMenu';
 import { PanelDivider } from './PanelDivider';
 import { useHistorySidebar } from './useHistorySidebar';
@@ -109,6 +109,12 @@ function RepositoryScreen({ repository, onBack, onOpenWorktree }: { repository: 
   const [setUpstream, setSetUpstream] = useState(false);
   const [branchName, setBranchName] = useState('');
   const [switchNew, setSwitchNew] = useState(true);
+  const integrationKey = `${VIEW_STORAGE_KEY}.integration-branch.${repository.displayPath}`;
+  const [integrationBranch, setIntegrationBranch] = useState(() => {
+    try { return localStorage.getItem(integrationKey) ?? ''; } catch { return ''; }
+  });
+  const [integrationFlow, setIntegrationFlow] = useState(false);
+  const [integrationMode, setIntegrationMode] = useState<PullMode>('fastForward');
   const [branchTarget, setBranchTarget] = useState('');
   const [comparisonTarget, setComparisonTarget] = useState<string | null>(null);
   const [branchQuery, setBranchQuery] = useState('');
@@ -121,6 +127,7 @@ function RepositoryScreen({ repository, onBack, onOpenWorktree }: { repository: 
   const occupiedBranch = selectedLocalBranch?.checkedOut && !(status.head.kind === 'branch' &&
     selectedLocalBranch.fullName === `refs/heads/${status.head.name}`);
   const occupiedPath = occupiedBranch ? selectedLocalBranch?.worktreePath : undefined;
+  const integrationCheckedOut = status.head.kind === 'branch' && branchTarget === `refs/heads/${status.head.name}`;
   const [mergeSource, setMergeSource] = useState('');
   const [showCombine, setShowCombine] = useState(false);
   const [showStashes, setShowStashes] = useState(false);
@@ -473,7 +480,14 @@ function RepositoryScreen({ repository, onBack, onOpenWorktree }: { repository: 
       <div className="repository-title"><strong title={repository.displayPath}>{repositoryName}</strong><small title={statusSummary}>{statusSummary}</small></div>
       <ToolbarPopover name="Branch actions" title={`Branch actions · ${headLabel}`} className="branch-actions" align="left" label={<><Icon name="branch" /><span className="branch-label">{headLabel}</span><Icon name="chevron" /></>}>{close => <>
         <p className="popover-caption">Current branch · {headLabel}</p>
-        <button onClick={() => { close(); openBranchPanel('.switch-controls'); }}>Switch branch…</button>
+        <button onClick={() => { close(); setIntegrationFlow(false); openBranchPanel('.switch-controls'); }}>Switch branch…</button>
+        <button onClick={() => {
+          close();
+          setIntegrationFlow(true);
+          setBranchQuery('');
+          setBranchTarget(integrationBranch);
+          openBranchPanel('.switch-controls');
+        }}>Switch to and update integration branch…</button>
         <button onClick={() => { close(); openBranchPanel('.branch-filter'); }}>Find branches…</button>
         <button onClick={() => { close(); openBranchPanel('.create-controls'); }}>Create branch…</button>
         <button onClick={() => { close(); openBranchPanel('.remote-checkout'); }}>Check out remote branch…</button>
@@ -555,8 +569,31 @@ function RepositoryScreen({ repository, onBack, onOpenWorktree }: { repository: 
               onClick={() => onOpenWorktree(occupiedPath)}>Open worktree</button>}
           </div>}
           {branchFilter && !localBranches.length && <p>No matching local branches.</p>}
+          {integrationFlow && <section aria-label="Integration branch update">
+            <p>{selectedLocalBranch ? <>Selected integration branch · {selectedLocalBranch.label}</>
+              : <>Choose an existing local integration branch. To create one from a fetched ref, use Check out remote branch.</>}</p>
+            {selectedLocalBranch && <button type="button" disabled={refsStale || integrationBranch === branchTarget}
+              onClick={() => {
+                setIntegrationBranch(branchTarget);
+                try { localStorage.setItem(integrationKey, branchTarget); }
+                catch { setError('Could not save the integration branch. This choice is available for the current session.'); }
+              }}>Remember integration branch</button>}
+            {selectedLocalBranch && !integrationCheckedOut && <p>Switch to the selected branch first. The update can be reviewed after the switch completes.</p>}
+            {selectedLocalBranch && integrationCheckedOut && !status.upstream && <p>Configure an upstream before updating this branch.</p>}
+            {selectedLocalBranch && integrationCheckedOut && status.upstream && <>
+              <p>Current tip · <code>{status.head.kind === 'branch' && status.head.oid}</code></p>
+              <p>Last known upstream status · {status.upstream.ahead ?? '?'} ahead · {status.upstream.behind ?? '?'} behind</p>
+              <label>Integration update mode<select value={integrationMode} onChange={event => setIntegrationMode(event.target.value as PullMode)}>
+                {PULL_MODES.map(mode => <option key={mode} value={mode}>{pullModeNames[mode]}</option>)}
+              </select></label>
+              <button type="button" disabled={active || workingTreeStale || refsStale || status.gitState !== 'idle' || operationReviewRequired}
+                onClick={() => { void act({ kind: 'pull', statusSnapshotId: status.snapshotId, mode: integrationMode }, true); }}>
+                Fetch and review integration update
+              </button>
+            </>}
+          </section>}
           <button title={status.gitState !== 'idle' ? 'Finish the current Git operation before switching branches.' : undefined}
-            disabled={active || workingTreeStale || refsStale || status.gitState !== 'idle' || !selectedLocalBranch || occupiedBranch}
+            disabled={active || workingTreeStale || refsStale || status.gitState !== 'idle' || !selectedLocalBranch || occupiedBranch || (integrationFlow && integrationCheckedOut)}
             onClick={() => { if (selectedLocalBranch) void act({ kind: 'switchBranch', statusSnapshotId: status.snapshotId, localRef: selectedLocalBranch.fullName }, true); }}>Preview switch</button>
           {status.dirty && selectedLocalBranch && !occupiedBranch &&
             !(status.head.kind === 'branch' && selectedLocalBranch.fullName === `refs/heads/${status.head.name}`) &&

@@ -1,5 +1,9 @@
 # Feature status
 
+Integration branch coverage reviewed 13 December 2026 on the working tree
+based on `e02360b`. The branch picker remembers an existing local branch and
+offers the reviewed pull flow once it is checked out with an upstream.
+
 Branch picker coverage reviewed 11 December 2026 on the working tree based on
 `c56e00c`. It shows a selected local branch's upstream and linked-worktree
 occupancy, with direct navigation to an available worktree.

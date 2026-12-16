@@ -1418,6 +1418,25 @@ export async function runNativeSmoke(): Promise<void> {
       'Activity must show the recorded fast-forward command, redacted commit, and successful exit');
     await click('Close activity', repositoryActivity);
     checks.push('Native working-tree IPC returned a shared status and changes snapshot; repository Activity showed the redacted fast-forward pull and its successful exit');
+    assert(cleanAfter.head.kind === 'branch', 'Integration fixture must have a current branch');
+    const integrationRef = `refs/heads/${cleanAfter.head.name}`;
+    await click('Branch actions', repository);
+    await click('Switch to and update integration branch…', repository);
+    const integrationSelect = await until('integration branch candidate', () => {
+      const select = repository.querySelector<HTMLSelectElement>('.switch-controls select');
+      return select && [...select.options].some(option => option.value === integrationRef) ? select : null;
+    });
+    integrationSelect.value = integrationRef;
+    integrationSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    const integration = await region('Integration branch update');
+    await click('Remember integration branch', integration);
+    await click('Fetch and review integration update', integration);
+    await until('fetched integration tips are equal', () =>
+      [...repository.querySelectorAll('[role="alert"]')].find(alert => alert.textContent?.includes('Both tips are equal')));
+    const afterIntegration = await api.getStatus(clean.repositoryId);
+    assert(JSON.stringify(afterIntegration.head) === JSON.stringify(cleanAfter.head), 'An equal integration branch must retain HEAD');
+    await click('Dismiss error', repository);
+    checks.push('Native integration branch picker remembered the selected branch, fetched its upstream, and reported equal tips without changing HEAD');
     await click('History', repository);
     await until('virtualized history renders', () => repository.querySelector<HTMLButtonElement>('.history-row'));
     await checkHistoryKeyboardAndAlignment(repository, checks);
